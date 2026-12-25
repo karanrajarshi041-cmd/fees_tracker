@@ -179,6 +179,7 @@ function parseCookies(req) {
 
 /* ------------------------------------------------------------------- auth */
 const loginAttempts = new Map(); // key -> {count, until}
+const LOGIN_MAX_ATTEMPTS = 8;
 
 function requestToken(req) {
   const auth = String(req.headers.authorization || '');
@@ -224,6 +225,31 @@ function clearSession(req, res) {
     saveDb();
   }
   res.setHeader('Set-Cookie', 'tt_session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0');
+}
+
+/* ------- what the sign-in screen may reveal before anyone is signed in -------
+   A returning teacher needs to know that an account (and therefore their old
+   records) still exists on this server, and a masked reminder of the username
+   is what gets them back in. Nothing beyond a mask is ever exposed here —
+   set HIDE_USERNAME_HINT=1 to drop the mask as well. */
+function maskUsername(u) {
+  const s = String(u || '').trim();
+  if (s.length <= 2) return (s[0] || '') + '••';
+  if (s.length <= 4) return `${s[0]}••${s.slice(-1)}`;
+  return `${s.slice(0, 2)}•••${s.slice(-1)}`;
+}
+function hideUsernameHint() {
+  return ['1', 'true', 'yes'].includes(String(process.env.HIDE_USERNAME_HINT || '').toLowerCase());
+}
+function accountState() {
+  const count = db.users.length;
+  const first = count > 0 ? db.users[0] : null;
+  return {
+    hasAccount: count > 0,
+    accountCount: count,
+    usernameHint: count > 0 && !hideUsernameHint() ? maskUsername(first.username) : '',
+    hasRecords: db.students.length > 0 || db.fees.length > 0 || db.attendance.length > 0,
+  };
 }
 
 /* ---------------------------------------------------------------- domain */
@@ -362,11 +388,14 @@ async function handleApi(req, res, url) {
       needsSetup: db.users.length === 0,
       authed: Boolean(user),
       teacherName: user ? user.name : db.settings.teacherName,
+      ...accountState(),
     });
   }
 
   if (p === '/api/setup' && method === 'POST') {
-    if (db.users.length > 0) return fail(res, 409, 'An account already exists. Please sign in.');
+    if (db.users.length > 0) {
+      return fail(res, 409, 'An account already exists on this server. Sign in with your username and password to open your records.', { reason: 'account_exists', ...accountState() });
+    }
     const name = str(body.name, 80).trim();
     const username = str(body.username, 80).trim().toLowerCase();
     const password = String(body.password || '');
@@ -379,27 +408,38 @@ async function handleApi(req, res, url) {
     db.settings.teacherName = name;
     saveDb();
     const token = createSession(req, res, user);
-    return sendJson(res, 200, { ok: true, teacherName: name, token });
+    return sendJson(res, 200, { ok: true, teacherName: name, username, token });
   }
 
   if (p === '/api/login' && method === 'POST') {
     const username = str(body.username, 80).trim().toLowerCase();
     const password = String(body.password || '');
+    if (db.users.length === 0) {
+      // No account on this server yet — this is not a wrong password, and saying so
+      // costs nothing because /api/session already reports needsSetup.
+      return fail(res, 401, 'No account exists on this server yet. Use the New account tab to create one.', { reason: 'no_account', ...accountState() });
+    }
     const key = `${req.socket.remoteAddress}|${username}`;
     const att = loginAttempts.get(key);
-    if (att && att.count >= 8 && att.until > Date.now()) {
-      return fail(res, 429, 'Too many attempts. Please wait a few minutes and try again.');
+    if (att && att.count >= LOGIN_MAX_ATTEMPTS && att.until > Date.now()) {
+      return fail(res, 429, 'Too many attempts. Please wait a few minutes and try again.', {
+        reason: 'locked', retryInSecs: Math.ceil((att.until - Date.now()) / 1000), ...accountState(),
+      });
     }
-    const user = db.users.find((u) => u.username === username);
+    // Usernames are matched trimmed and case-insensitively so an account created
+    // as "Sukdeb" or with a stray space can still reach its own old records.
+    const user = db.users.find((u) => String(u.username || '').trim().toLowerCase() === username && username);
     if (!user || !verifyPassword(password, user.salt, user.hash)) {
       const next = att && att.until > Date.now() ? att : { count: 0, until: Date.now() + 10 * 60_000 };
       next.count += 1;
       loginAttempts.set(key, next);
-      return fail(res, 401, 'Wrong username or password.');
+      return fail(res, 401, 'Wrong username or password.', {
+        reason: 'bad_credentials', attemptsLeft: Math.max(0, LOGIN_MAX_ATTEMPTS - next.count), ...accountState(),
+      });
     }
     loginAttempts.delete(key);
     const token = createSession(req, res, user);
-    return sendJson(res, 200, { ok: true, teacherName: user.name, token });
+    return sendJson(res, 200, { ok: true, teacherName: user.name, username: user.username, token });
   }
 
   /* ---- everything below requires a signed-in teacher ---- */

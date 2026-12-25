@@ -25,11 +25,27 @@ Node 18 or newer is required (it uses the built-in `fetch`).
 
 ## First run
 
-1. Open the app — it shows a **Create account** screen (there is no default password).
+1. Open the app — the sign-in card has two tabs: **Log in** and **New account**. On an empty server it
+   opens on **New account** (there is no default password).
 2. Enter your name, a username and a password of at least 8 characters. This is the only account and
    it protects all student and parent information.
 3. You land on the dashboard. Add your first student, then open **Fees** — a fee record for each
    student is created automatically for the month you are looking at.
+
+### Coming back later (or on another device/browser)
+
+* Open the app and use the **Log in** tab with the username and password you created before. Records
+  live in `data/db.json` on the server, never in the browser — signing in always shows the same,
+  original data. Clearing site data or using a different phone does not lose anything.
+* The last username used on that device is remembered, and the screen shows a masked reminder of the
+  account that exists on the server (e.g. `su•••b`) so a returning teacher knows what to type.
+* Usernames are matched ignoring capitalisation and surrounding spaces (`Sukdeb `, `SUKDEB` and
+  `sukdeb` are the same account). Passwords are case-sensitive and are never trimmed.
+* **New account** is deliberately refused once an account exists — creating a second login would leave
+  the original records locked behind the first one. If the password is truly lost, reset it on the
+  server (see *Protecting student data*).
+* If `db.json` was restored or moved and contains students but no account, the **New account** tab
+  says so and creating an account unlocks those records; nothing is deleted.
 
 Want to click around with sample data first? `npm run seed` creates a teacher account
 (`teacher` / `tuition1234`) plus four demo students, fees, attendance and a schedule.
@@ -130,7 +146,11 @@ Notes:
   some Safari setups). Changing the password signs out other sessions.
 * Every API route except sign-in/setup/session-check requires a valid session; there is no public
   data endpoint.
-* Login attempts are rate limited (8 tries per 10 minutes per client + username).
+* Login attempts are rate limited (8 tries per 10 minutes per client + username); the sign-in tab then
+  counts the lock down and re-enables itself.
+* `HIDE_USERNAME_HINT=1` removes the masked username reminder from the sign-in screen. `/api/session`
+  is public, so by default it reveals that an account exists plus a mask such as `su•••b` (the teacher's
+  display name was already public there before this change).
 * No third-party scripts, fonts or analytics — the UI is plain HTML/CSS/JS served locally.
 
 **Before using this with real families**, put it behind HTTPS (a reverse proxy such as Caddy or nginx,
