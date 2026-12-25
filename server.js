@@ -53,9 +53,26 @@ const isMonth = (s) => /^\d{4}-(0[1-9]|1[0-2])$/.test(String(s || ''));
 const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
 
 function money(amount, currency = '₹') {
+  return `${currency}${amountDigits(amount)}`;
+}
+
+function amountDigits(amount) {
   const n = Number(amount || 0);
-  const body = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(n);
-  return `${currency}${body}`;
+  return new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(n);
+}
+
+/* The rupee sign is NOT in the GSM-7 alphabet, and it is the single most
+   expensive character in this app: one of them flips the whole SMS to UCS-2 and
+   a segment shrinks from 160 characters to 70, so the same reminder bills as
+   three parts on Twilio and on every Indian gateway. Receipts keep the pretty
+   symbol; text messages use an ASCII one. */
+const SMS_CURRENCY = { '₹': 'Rs ', '€': 'EUR', '£': 'GBP', '৳': 'BDT ', '₨': 'PKR ' };
+
+function smsMoney(amount, currency = '₹') {
+  const sym = String(currency || '');
+  if (/^[\x20-\x7e]*$/.test(sym)) return `${sym}${amountDigits(amount)}`; // already SMS-safe
+  const mapped = SMS_CURRENCY[sym.trim()] || sym.replace(/[^\x20-\x7e]/g, '');
+  return `${mapped}${amountDigits(amount)}`;
 }
 const num = (v) => {
   const n = Number(String(v ?? '').replace(/[^0-9.\-]/g, ''));
@@ -67,13 +84,19 @@ const str = (v, max = 2000) => String(v ?? '').slice(0, max);
 const DEFAULT_SETTINGS = {
   teacherName: 'Sukdeb Karan',
   currency: '₹',
+  // Parents are typed as local numbers ("98765 43210"); this is what we prefix
+  // so Twilio / wa.me always receive E.164. Change it if you serve another country.
+  defaultCountryCode: '+91',
   smsProvider: 'none', // 'none' | 'twilio'
-  twilio: { accountSid: '', authToken: '', fromNumber: '' },
+  twilio: { accountSid: '', authToken: '', fromNumber: '', messagingServiceSid: '' },
+  // Templates use plain ASCII on purpose: one character outside GSM-7 (a curly
+  // apostrophe, an em dash) switches the whole SMS to UCS-2 and cuts a segment
+  // from 160 characters to 70 — the same message then bills as three parts.
   templates: {
     paid:
-      'Hello {parent_name}, we received {amount} for {student_name}’s tuition fees for {month}. Thank you. — {teacher_name}',
+      "Hello {parent_name}, we received {amount} for {student_name}'s tuition fees for {month}. Thank you. {teacher_name}",
     reminder:
-      'Hello {parent_name}, a gentle reminder that {student_name}’s tuition fees of {amount} for {month} are still pending. Thank you. — {teacher_name}',
+      "Hello {parent_name}, a gentle reminder that {student_name}'s tuition fees of {amount} for {month} are still pending. Thank you. {teacher_name}",
   },
 };
 
@@ -285,20 +308,43 @@ function publicSettings() {
     currency: db.settings.currency,
     smsProvider: db.settings.smsProvider,
     templates: db.settings.templates,
+    defaultCountryCode: defaultCountryCode(),
     twilio: {
       accountSid: t.accountSid || '',
       fromNumber: t.fromNumber || '',
+      messagingServiceSid: t.messagingServiceSid || '',
       authTokenMasked: token ? '••••••••' + token.slice(-4) : '',
       hasAuthToken: Boolean(token),
+      senderKind: twilioSenderKind(t),
     },
     smsReady: smsConfigured(),
+    smsBlocked: twilioBlockers(),
   };
+}
+/* 'number' | 'service' | 'none' — how messages will actually be addressed. */
+function twilioSenderKind(t = {}) {
+  if (t.messagingServiceSid) return validMessagingServiceSid(t.messagingServiceSid) ? 'service' : 'invalid_service';
+  if (t.fromNumber) return validE164(t.fromNumber) ? 'number' : 'invalid_number';
+  return 'none';
+}
+/* Human-readable reasons a send would fail right now. Surfaced in Settings and
+   in the message sheet, because a 400 from Twilio is not self-explanatory. */
+function twilioBlockers() {
+  if (db.settings.smsProvider !== 'twilio') return [];
+  const t = db.settings.twilio || {};
+  const out = [];
+  if (!t.accountSid || !t.authToken) out.push('Account SID and Auth Token are required.');
+  const kind = twilioSenderKind(t);
+  if (kind === 'none') out.push('Add a Twilio sender number, or a Messaging Service SID (needed for Indian numbers).');
+  if (kind === 'invalid_number') out.push(`“From number” must be E.164 (+ then 7-15 digits) — “${t.fromNumber}” is not.`);
+  if (kind === 'invalid_service') out.push(`A Messaging Service SID looks like MG… (34 characters) — “${t.messagingServiceSid}” is not.`);
+  return out;
 }
 function smsConfigured() {
   const s = db.settings;
   if (s.smsProvider === 'twilio') {
     const t = s.twilio || {};
-    return Boolean(t.accountSid && t.authToken && t.fromNumber);
+    return Boolean(t.accountSid && t.authToken && (t.fromNumber || t.messagingServiceSid));
   }
   return false;
 }
@@ -306,37 +352,162 @@ function setupInstructions() {
   return [
     'Open Settings → SMS provider and choose Twilio.',
     'Paste your Twilio Account SID and Auth Token (from twilio.com/console).',
-    'Enter your Twilio sender number (a Twilio phone number or Messaging Service number) in E.164 format, e.g. +14155551234.',
+    'Enter the sender: a Twilio phone number in E.164 format (e.g. +14155551234), or a Messaging Service SID (MG…) if you registered a DLT sender ID for India.',
     'Tap “Check Twilio connection”, then save. Until this is done, messages are never marked as sent.',
+    'A Twilio Trial account only sends to numbers you added under Messaging → Tools → Verified Caller IDs.',
   ];
 }
 
 function renderTemplate(kind, { student, fee }) {
   const tpl = (db.settings.templates && db.settings.templates[kind]) || DEFAULT_SETTINGS.templates[kind] || '';
-  const amount = money(fee ? fee.amount : student ? student.monthlyFee : 0, db.settings.currency);
+  const amount = smsMoney(fee ? fee.amount : student ? student.monthlyFee : 0, db.settings.currency);
   const map = {
-    parent_name: student ? student.parentName : '',
-    guardian_name: student ? student.parentName : '',
-    student_name: student ? student.name : '',
+    // "Dear Parent" beats "Hello ," when the guardian name was never filled in.
+    parent_name: (student && student.parentName) || 'Parent',
+    guardian_name: (student && student.parentName) || 'Parent',
+    student_name: (student && student.name) || '',
     amount,
     month: monthLabel(fee ? fee.month : currentMonth()),
-    teacher_name: db.settings.teacherName,
-    class_subject: student ? student.classSubject : '',
+    teacher_name: db.settings.teacherName || '',
+    class_subject: (student && student.classSubject) || '',
   };
-  return tpl.replace(/\{(\w+)\}/g, (m, key) => (key in map ? map[key] : m));
+  // "" instead of "undefined" — a parent must never read {parent_name} -> undefined.
+  return tpl.replace(/\{(\w+)\}/g, (m, key) => (key in map ? String(map[key] == null ? '' : map[key]) : m));
 }
 
-function normalisePhone(phone) {
-  const digits = String(phone || '').replace(/[^\d+]/g, '');
-  return digits;
+/* ---------------------------------------------- phone numbers (E.164) */
+/* Twilio and wa.me both need a country code. Teachers type local numbers, so we
+   add the configured one instead of letting the send fail weeks later. */
+function defaultCountryCode(settings = db.settings) {
+  const c = String((settings && settings.defaultCountryCode) || '').replace(/[^\d+]/g, '');
+  return /^\+\d{1,3}$/.test(c) ? c : '+91';
+}
+function normalisePhone(phone, country = '+91') {
+  const raw = String(phone || '').trim();
+  if (!raw) return '';
+  const withPlus = raw.replace(/[^\d+]/g, '');
+  if (withPlus.startsWith('+')) return withPlus;
+  const digits = raw.replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('00')) return `+${digits.slice(2)}`;       // 009198765… -> +9198765…
+  const cc = String(country || '+91').replace(/\D/g, '');
+  if (digits.length === 10) return `+${cc}${digits}`;               // local number, no country code
+  if (digits.length === cc.length + 11 && digits.startsWith(`0${cc}`)) return `+${digits.slice(1)}`; // 09876543210 style
+  if (digits.length === 11 && digits.startsWith('0')) return `+${cc}${digits.slice(1)}`; // trunk-prefixed
+  return `+${digits}`;                                              // already international, + was dropped
 }
 function phoneLooksValid(phone) {
-  const d = String(phone || '').replace(/[^\d]/g, '');
-  return d.length >= 7 && d.length <= 15;
+  return /^\+\d{8,15}$/.test(String(phone || '').replace(/[^\d+]/g, ''));
+}
+/* Sender fields are validated on save: a brand name ("TUITION") or a personal
+   mobile number is rejected by Twilio, and the error it returns is confusing. */
+function validE164(value) {
+  return /^\+\d{7,15}$/.test(String(value || '').trim());
+}
+function validMessagingServiceSid(value) {
+  return /^MG[0-9a-zA-Z]{32}$/.test(String(value || '').trim());
+}
+
+/* ------------------------------------------- provider error explanation */
+/* Turns a raw Twilio/HTTP failure into something the teacher can act on.
+   Returns null when we have nothing useful to add. */
+function explainSmsError(err) {
+  const msg = String((err && err.message) || '');
+  const low = msg.toLowerCase();
+  const code = err && Number(err.code);
+  if (code === 20003 || /authentication error|account sid|auth token/i.test(low)) {
+    return {
+      reason: 'bad_credentials',
+      message: 'Twilio did not accept your Account SID / Auth Token.',
+      steps: ['Open twilio.com/console and copy both values again, from the dashboard of the account that owns the number.', 'In Settings, paste them with no spaces and save, then tap “Check Twilio connection”.'],
+    };
+  }
+  if (/trial account/i.test(low)) {
+    return {
+      reason: 'trial_limit',
+      message: 'Your Twilio account is still a Trial account, so it only messages numbers you verified in the Twilio console.',
+      steps: [
+        'Add the parent as a verified caller: Twilio console → Messaging → Tools → Verified Caller IDs → the number with +91.',
+        'To message any parent you must upgrade the Twilio account (add a payment method) — no setting in this app can bypass the trial limit.',
+        'Free alternative: tap “WhatsApp” below to send the same text without Twilio.',
+      ],
+    };
+  }
+  if (code === 21608 || /not been verified|verified caller/i.test(low)) {
+    return {
+      reason: 'unverified_number',
+      message: 'This recipient is not verified on your Twilio trial account.',
+      steps: ['Twilio console → Messaging → Tools → Verified Caller IDs → add this number with +91, or upgrade the account.'],
+    };
+  }
+  if (code === 21610) {
+    return {
+      reason: 'recipient_opted_out',
+      message: 'This parent replied STOP to your Twilio number, so Twilio blocks further messages until they send START.',
+      steps: ['Ask them to text START to your Twilio number, or send the reminder by WhatsApp instead.'],
+    };
+  }
+  if (code === 21215 || code === 21612 || /invalid .to. phone|cannot route to this number/i.test(low)) {
+    return {
+      reason: 'bad_recipient',
+      message: 'The parent phone number was rejected — it needs a country code and the correct number of digits.',
+      steps: ['Open the student record and save the phone as +91 followed by 10 digits (e.g. +919876543210).'],
+    };
+  }
+  if (code === 21606 || /from phone number/i.test(low)) {
+    return {
+      reason: 'bad_sender',
+      message: 'The “From” sender is not a usable sender on your Twilio account.',
+      steps: [
+        'It must be a phone number that your Twilio account owns (console → Phone Numbers → Active), typed as + followed by digits.',
+        'Your own mobile number or a brand name such as TUITION will not work unless it is registered as a sender in a Twilio Messaging Service.',
+        'For India, create a Messaging Service with a DLT-registered sender ID and put its Service SID (starts with MG) in the new “Messaging Service SID” box.',
+      ],
+    };
+  }
+  if (code === 20422 || /messaging service/i.test(low)) {
+    return {
+      reason: 'bad_service_sid',
+      message: 'The Messaging Service SID was rejected by Twilio.',
+      steps: ['Copy the Service SID from console → Messaging → Messaging Services; it starts with MG and is 34 characters.'],
+    };
+  }
+  if (code === 20008) {
+    return {
+      reason: 'not_authorized',
+      message: 'Twilio accepted the login but this credential is not allowed to send messages.',
+      steps: [
+        'Use the Auth Token shown on twilio.com/console (Account Info → Auth Token) — not an API Key secret.',
+        'On a role-based subaccount, ask the admin to allow the Messaging API.',
+      ],
+    };
+  }
+  if (/account balance|insufficient balance|no credit/i.test(low)) {
+    return { reason: 'no_credit', message: 'Your Twilio account has no credit, so nothing was sent.', steps: ['Top up the account, or send the reminder by WhatsApp for free.'] };
+  }
+  if (/could not connect|timeout|aborted|fetch failed|enotfound|econnrefused|network/i.test(low)) {
+    return {
+      reason: 'network',
+      message: 'The server could not reach Twilio. The message may or may not have been queued — check before sending again.',
+      steps: ['Open twilio.com/console → Messaging → Logs to see whether it was accepted.', 'Check this machine has internet, then retry.'],
+    };
+  }
+  // Never hand the teacher a blank failure: an unmapped Twilio error still shows
+  // the raw text and says where to read it.
+  return {
+    reason: 'unknown',
+    message: `Twilio refused the message.${msg ? ` ${msg}` : ''}`,
+    steps: [
+      'Open twilio.com/console → Messaging → Logs and read the entry for this exact send.',
+      'Then use “Check Twilio connection” and the test message in Settings.',
+      'The reminder is not lost — send it with the WhatsApp button for free.',
+    ],
+  };
 }
 
 /* -------------------------------------------------------------------- SMS */
 const inFlight = new Set();
+let lastTestSend = 0;
 
 const TWILIO_BASE = (process.env.TWILIO_API_BASE || 'https://api.twilio.com').replace(/\/+$/, '');
 
@@ -344,7 +515,11 @@ async function twilioSend(to, body) {
   const t = db.settings.twilio || {};
   const url = `${TWILIO_BASE}/2010-04-01/Accounts/${encodeURIComponent(t.accountSid)}/Messages.json`;
   const auth = Buffer.from(`${t.accountSid}:${t.authToken}`).toString('base64');
-  const form = new URLSearchParams({ To: to, From: t.fromNumber, Body: body });
+  const form = new URLSearchParams({ To: to, Body: body });
+  // A Messaging Service wins when configured: it is how a DLT-registered Indian
+  // sender ID (a brand name, not a phone number) is addressed.
+  if (t.messagingServiceSid) form.set('MessagingServiceSid', t.messagingServiceSid);
+  else form.set('From', t.fromNumber);
   const res = await fetch(url, {
     method: 'POST',
     headers: { Authorization: `Basic ${auth}`, 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -358,6 +533,9 @@ async function twilioSend(to, body) {
     const msg = json.message || text || `Twilio error ${res.status}`;
     const err = new Error(msg);
     err.code = json.code || res.status;
+    err.twilioCode = json.code || null;
+    err.moreInfo = json.more_info || (json.code ? `https://www.twilio.com/docs/api/errors/${json.code}` : '');
+    err.httpStatus = res.status;
     throw err;
   }
   return { id: json.sid, status: json.status, raw: json };
@@ -476,7 +654,14 @@ async function handleApi(req, res, url) {
   if (p === '/api/students' && method === 'POST') {
     const name = str(body.name, 120).trim();
     if (!name) return fail(res, 400, 'Student name is required.');
-    const phone = normalisePhone(body.parentPhone);
+    // Anything typed must either be empty (allowed: no phone yet) or become a real
+    // E.164 number. Silently storing "" for "TUITION" used to hide the mistake
+    // until a send failed weeks later.
+    const rawPhone = str(body.parentPhone, 40).trim();
+    const phone = normalisePhone(rawPhone, defaultCountryCode());
+    if (rawPhone && !phoneLooksValid(phone)) {
+      return fail(res, 400, `“${rawPhone}” is not a usable parent phone number. Type the country code and number, e.g. +919876543210.`, { reason: 'bad_phone' });
+    }
     const student = {
       id: uid('s_'),
       name,
@@ -521,7 +706,14 @@ async function handleApi(req, res, url) {
           student.name = name;
         }
         if (body.parentName !== undefined) student.parentName = str(body.parentName, 120).trim();
-        if (body.parentPhone !== undefined) student.parentPhone = normalisePhone(body.parentPhone);
+        if (body.parentPhone !== undefined) {
+          const raw = str(body.parentPhone, 40).trim();
+          const next = normalisePhone(raw, defaultCountryCode());
+          if (raw && !phoneLooksValid(next)) {
+            return fail(res, 400, `“${raw}” is not a usable parent phone number. Type the country code and number, e.g. +919876543210.`, { reason: 'bad_phone' });
+          }
+          student.parentPhone = next;
+        }
         if (body.monthlyFee !== undefined) student.monthlyFee = num(body.monthlyFee);
         if (body.classSubject !== undefined) student.classSubject = str(body.classSubject, 120).trim();
         if (body.enrollmentDate !== undefined && isDate(body.enrollmentDate)) student.enrollmentDate = body.enrollmentDate;
@@ -655,16 +847,22 @@ async function handleApi(req, res, url) {
       const student = db.students.find((s) => s.id === fee.studentId);
       if (!student) return fail(res, 400, 'This fee has no student record.');
       const kind = feeStatus(fee) === 'paid' ? 'paid' : 'reminder';
+      const to = normalisePhone(student.parentPhone, defaultCountryCode());
+      const text = renderTemplate(kind, { student, fee });
       return sendJson(res, 200, {
         ok: true,
         kind,
-        to: student.parentPhone,
+        to,
+        toNeedsFixing: Boolean(student.parentPhone) && !phoneLooksValid(to),
+        phoneLooksMissing: !String(student.parentPhone || '').trim(),
         parentName: student.parentName,
         studentName: student.name,
         alreadySent: fee.sms && fee.sms.status === 'sent' ? fee.sms : null,
         smsReady: smsConfigured(),
+        smsBlocked: twilioBlockers(),
+        waLink: phoneLooksValid(to) ? `https://wa.me/${to.replace(/\D/g, '')}?text=${encodeURIComponent(text)}` : '',
         setup: smsConfigured() ? [] : setupInstructions(),
-        body: renderTemplate(kind, { student, fee }),
+        body: text,
         templates: { paid: renderTemplate('paid', { student, fee }), reminder: renderTemplate('reminder', { student, fee }) },
       });
     }
@@ -678,9 +876,15 @@ async function handleApi(req, res, url) {
       const messageBody = str(body.body, 1600).trim();
       const resend = body.resend === true;
       if (!messageBody) return fail(res, 400, 'The message is empty.');
-      if (!phoneLooksValid(student.parentPhone)) {
-        return fail(res, 400, 'The parent phone number is missing or invalid. Update the student record first.');
+      // Old records were saved exactly as typed ("98765 43210"); normalise once and
+      // keep the corrected number so future sends and WhatsApp links are right.
+      const to = normalisePhone(student.parentPhone, defaultCountryCode());
+      if (!phoneLooksValid(to)) {
+        return fail(res, 400, to || student.parentPhone
+          ? `“${student.parentPhone || to}” is not a complete phone number. Open the student and save the parent number with the country code, e.g. +919876543210.`
+          : 'This student has no parent phone number. Add it on the student page first.', { reason: 'bad_phone' });
       }
+      if (to !== student.parentPhone) { student.parentPhone = to; student.updatedAt = nowIso(); }
       if (fee.sms && fee.sms.status === 'sent' && !resend) {
         return fail(res, 409, 'A message was already sent for this fee record.', { alreadySent: fee.sms });
       }
@@ -692,27 +896,32 @@ async function handleApi(req, res, url) {
           sentAt: null,
           attemptedAt: nowIso(),
           error: 'SMS provider not configured — nothing was sent.',
-          to: student.parentPhone,
+          to,
           body: messageBody,
           provider: db.settings.smsProvider,
         };
         fee.updatedAt = nowIso();
         saveDb();
-        return sendJson(res, 200, { ok: false, reason: 'not_configured', message: 'SMS provider is not configured. Nothing was sent.', setup: setupInstructions(), sms: fee.sms });
+        return sendJson(res, 200, {
+          ok: false, reason: 'not_configured', message: 'SMS provider is not configured. Nothing was sent.',
+          setup: setupInstructions(), blockers: twilioBlockers(), sms: fee.sms,
+          waLink: `https://wa.me/${to.replace(/\D/g, '')}?text=${encodeURIComponent(messageBody)}`,
+        });
       }
 
       inFlight.add(fee.id);
       const attemptAt = nowIso();
       try {
-        const result = await twilioSend(student.parentPhone, messageBody);
+        const result = await twilioSend(to, messageBody);
         fee.sms = {
           status: 'sent',
           sentAt: attemptAt,
           attemptedAt: attemptAt,
           error: null,
+          explain: null,
           messageId: result.id || null,
           providerStatus: result.status || 'queued',
-          to: student.parentPhone,
+          to,
           body: messageBody,
           provider: 'twilio',
           attempts: (fee.sms && fee.sms.attempts ? fee.sms.attempts : 0) + 1,
@@ -721,20 +930,32 @@ async function handleApi(req, res, url) {
         saveDb();
         return sendJson(res, 200, { ok: true, sms: fee.sms });
       } catch (err) {
+        const explain = explainSmsError(err);
         fee.sms = {
           status: 'failed',
           sentAt: null,
           attemptedAt: attemptAt,
-          error: `Twilio: ${err.message}${err.code ? ` (code ${err.code})` : ''}`,
+          error: `Twilio: ${err.message}${err.twilioCode ? ` (code ${err.twilioCode})` : ''}`,
+          twilioCode: err.twilioCode || null,
+          moreInfo: err.moreInfo || '',
+          explain,
           messageId: null,
-          to: student.parentPhone,
+          to,
           body: messageBody,
           provider: 'twilio',
           attempts: (fee.sms && fee.sms.attempts ? fee.sms.attempts : 0) + 1,
         };
         fee.updatedAt = nowIso();
         saveDb();
-        return sendJson(res, 200, { ok: false, reason: 'provider_error', message: fee.sms.error, sms: fee.sms });
+        return sendJson(res, 200, {
+          ok: false,
+          reason: explain ? explain.reason : 'provider_error',
+          message: fee.sms.error,
+          explain,
+          setup: explain ? [] : setupInstructions(),
+          waLink: `https://wa.me/${to.replace(/\D/g, '')}?text=${encodeURIComponent(messageBody)}`,
+          sms: fee.sms,
+        });
       } finally {
         inFlight.delete(fee.id);
       }
@@ -979,14 +1200,35 @@ async function handleApi(req, res, url) {
       if (user) user.name = name;
     }
     if (body.currency !== undefined) s.currency = str(body.currency, 4) || '₹';
+    if (body.defaultCountryCode !== undefined) {
+      const cc = String(body.defaultCountryCode || '').trim().replace(/\s/g, '');
+      if (cc && !/^\+?\d{1,3}$/.test(cc)) return fail(res, 400, 'Country code must be like +91 (1 to 3 digits).');
+      s.defaultCountryCode = cc ? (cc.startsWith('+') ? cc : `+${cc}`) : '+91';
+    }
     if (body.smsProvider !== undefined) {
       if (!['none', 'twilio'].includes(body.smsProvider)) return fail(res, 400, 'Unknown SMS provider.');
       s.smsProvider = body.smsProvider;
     }
     if (body.twilio && typeof body.twilio === 'object') {
       s.twilio = s.twilio || {};
-      if (body.twilio.accountSid !== undefined) s.twilio.accountSid = str(body.twilio.accountSid, 60).trim();
-      if (body.twilio.fromNumber !== undefined) s.twilio.fromNumber = str(body.twilio.fromNumber, 30).trim();
+      if (body.twilio.accountSid !== undefined) {
+        const sid = str(body.twilio.accountSid, 60).trim();
+        if (sid && !/^AC[0-9a-zA-Z]{32}$/.test(sid)) return fail(res, 400, 'An Account SID starts with AC and is 34 characters long.');
+        s.twilio.accountSid = sid;
+      }
+      if (body.twilio.fromNumber !== undefined) {
+        const from = str(body.twilio.fromNumber, 30).trim().replace(/[\s()-]/g, '');
+        // Blank is allowed only when a Messaging Service supplies the sender.
+        if (from && !validE164(from)) {
+          return fail(res, 400, `“${from}” is not a sender number. Use E.164: + then digits, e.g. +14155551234. A brand name such as TUITION must go through a Messaging Service instead.`);
+        }
+        s.twilio.fromNumber = from;
+      }
+      if (body.twilio.messagingServiceSid !== undefined) {
+        const ms = str(body.twilio.messagingServiceSid, 40).trim();
+        if (ms && !validMessagingServiceSid(ms)) return fail(res, 400, 'A Messaging Service SID starts with MG and is 34 characters long (console → Messaging → Messaging Services).');
+        s.twilio.messagingServiceSid = ms;
+      }
       if (body.twilio.authToken) s.twilio.authToken = str(body.twilio.authToken, 200).trim();
       if (body.twilio.clearAuthToken) s.twilio.authToken = '';
     }
@@ -1011,6 +1253,7 @@ async function handleApi(req, res, url) {
     if (db.settings.smsProvider !== 'twilio') return fail(res, 400, 'Choose Twilio as the SMS provider first.');
     const t = db.settings.twilio || {};
     if (!t.accountSid || !t.authToken) return fail(res, 400, 'Account SID and Auth Token are required.');
+    const blockers = twilioBlockers();
     try {
       const auth = Buffer.from(`${t.accountSid}:${t.authToken}`).toString('base64');
       const r = await fetch(`${TWILIO_BASE}/2010-04-01/Accounts/${encodeURIComponent(t.accountSid)}.json`, {
@@ -1018,10 +1261,49 @@ async function handleApi(req, res, url) {
         signal: AbortSignal.timeout(15000),
       });
       const json = await r.json().catch(() => ({}));
-      if (!r.ok) return fail(res, 400, `Twilio rejected the credentials: ${json.message || r.status}`);
-      return sendJson(res, 200, { ok: true, account: { name: json.friendly_name, status: json.status, type: json.type } });
+      if (!r.ok) {
+        const explain = explainSmsError({ message: json.message || `HTTP ${r.status}`, code: json.code });
+        return fail(res, 400, `Twilio rejected the credentials: ${json.message || r.status}`, { explain, blockers });
+      }
+      // type === 'test' is Twilio's own flag for a Trial account, which is the
+      // single most common reason a send fails here — say so out loud.
+      const isTrial = String(json.type || '').toLowerCase() === 'test';
+      return sendJson(res, 200, {
+        ok: true,
+        account: { name: json.friendly_name, status: json.status, type: json.type, isTrial },
+        senderKind: twilioSenderKind(t),
+        blockers,
+        warning: isTrial
+          ? 'This is a Trial account: it can only message numbers you added under Messaging → Tools → Verified Caller IDs. Upgrade the account to message parents freely, or use the free WhatsApp button on the message screen.'
+          : '',
+      });
     } catch (err) {
-      return fail(res, 502, `Could not reach Twilio: ${err.message}`);
+      return fail(res, 502, `Could not reach Twilio: ${err.message}`, { explain: explainSmsError(err) });
+    }
+  }
+
+  // A short test message so sender/verification problems are found in Settings
+  // rather than on a parent's record. Rate limited to one per minute.
+  if (p === '/api/settings/test-sms' && method === 'POST') {
+    if (db.settings.smsProvider !== 'twilio') return fail(res, 400, 'Choose Twilio as the SMS provider first.');
+    if (!smsConfigured()) return fail(res, 400, 'Finish the Twilio settings first.', { blockers: twilioBlockers() });
+    if (Date.now() - lastTestSend < 60_000) {
+      return fail(res, 429, `Please wait ${Math.ceil((60_000 - (Date.now() - lastTestSend)) / 1000)} seconds before another test.`);
+    }
+    const to = normalisePhone(body.to, defaultCountryCode());
+    if (!phoneLooksValid(to)) return fail(res, 400, `“${to || body.to || ''}” is not a complete phone number (try +919876543210).`);
+    lastTestSend = Date.now();
+    const text = `Tuition Tracker test message from ${db.settings.teacherName}. If you can read this, SMS sending works.`.slice(0, 300);
+    try {
+      const result = await twilioSend(to, text);
+      return sendJson(res, 200, { ok: true, messageId: result.id || null, providerStatus: result.status || 'queued', to });
+    } catch (err) {
+      const explain = explainSmsError(err);
+      return sendJson(res, 200, {
+        ok: false, sent: false, to,
+        message: `Twilio: ${err.message}${err.twilioCode ? ` (code ${err.twilioCode})` : ''}`,
+        explain, moreInfo: err.moreInfo || '',
+      });
     }
   }
 
@@ -1043,7 +1325,11 @@ const MIME = {
 };
 
 function serveStatic(req, res, url) {
-  let rel = decodeURIComponent(url.pathname);
+  let rel;
+  // A malformed escape (any scanner poking "/%") used to throw here. This runs
+  // outside the /api/ try-catch, so one bad URL took the whole server down.
+  try { rel = decodeURIComponent(url.pathname); } catch { return fail(res, 400, 'Bad request path.'); }
+  if (rel.indexOf('\0') >= 0) return fail(res, 400, 'Bad request path.');
   if (rel === '/' || rel === '') rel = '/index.html';
   const filePath = path.normalize(path.join(PUBLIC_DIR, rel));
   if (!filePath.startsWith(PUBLIC_DIR)) return fail(res, 403, 'Forbidden');
@@ -1102,10 +1388,31 @@ const server = http.createServer(async (req, res) => {
   serveStatic(req, res, url);
 });
 
-server.listen(PORT, HOST, () => {
-  console.log(`Tuition Tracker running on http://${HOST}:${PORT}`);
-  console.log(`SMS provider: ${db.settings.smsProvider} (${smsConfigured() ? 'configured' : 'not configured'})`);
-});
+// Requiring this file (tests, tooling) must not grab a port or install handlers.
+if (require.main === module) {
+  server.listen(PORT, HOST, () => {
+    console.log(`Tuition Tracker running on http://${HOST}:${PORT}`);
+    console.log(`SMS provider: ${db.settings.smsProvider} (${smsConfigured() ? 'configured' : 'not configured'})`);
+    const blockers = twilioBlockers();
+    if (blockers.length) console.log(`SMS settings incomplete: ${blockers.join(' ')}`);
+  });
 
-process.on('SIGINT', () => { flushDb(); process.exit(0); });
-process.on('SIGTERM', () => { flushDb(); process.exit(0); });
+  process.on('SIGINT', () => { flushDb(); process.exit(0); });
+  process.on('SIGTERM', () => { flushDb(); process.exit(0); });
+}
+
+module.exports = {
+  DEFAULT_SETTINGS,
+  normalisePhone,
+  smsMoney,
+  money,
+  phoneLooksValid,
+  defaultCountryCode,
+  validE164,
+  validMessagingServiceSid,
+  twilioSenderKind,
+  explainSmsError,
+  renderTemplate,
+  num,
+  feeStatus,
+};

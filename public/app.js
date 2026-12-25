@@ -175,7 +175,27 @@ const ICON = {
   eye: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12S6 5.6 12 5.6 21.5 12 21.5 12 18 18.4 12 18.4 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg>',
   eyeOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4l16 16"/><path d="M9.6 5.9A9.7 9.7 0 0 1 12 5.6c6 0 9.5 6.4 9.5 6.4a17.4 17.4 0 0 1-2.6 3.4"/><path d="M6.2 8A16.7 16.7 0 0 0 2.5 12S6 18.4 12 18.4c1.4 0 2.7-.4 3.9-1.1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>',
   key: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="12" r="3.5"/><path d="M11.5 12H21l-1.6 3H17l-1.4 2.6"/><path d="M18 12v2.6"/></svg>',
+  copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M15 6.5V5a1.5 1.5 0 0 0-1.5-1.5H5A1.5 1.5 0 0 0 3.5 5v8.5A1.5 1.5 0 0 0 5 15h1.5"/></svg>',
 };
+
+/* Hand a message to WhatsApp or the phone's own SMS app — the two ways to
+   message a parent that cost nothing and need no provider.
+   Inside the APK, https:// links stay in the WebView (MainActivity only passes
+   non-http schemes to Android), so the native scheme has to be used there. */
+function openShareTarget(kind, digits, text) {
+  const enc = encodeURIComponent(text || '');
+  const inApp = Boolean(window.AndroidBridge);
+  const url = kind === 'whatsapp'
+    ? (inApp ? `whatsapp://send?phone=${digits}&text=${enc}` : `https://wa.me/${digits}?text=${enc}`)
+    : `sms:${digits}?body=${enc}`;
+  try {
+    if (inApp) window.location.href = url;
+    else window.open(url, '_blank');
+    toast(kind === 'whatsapp' ? 'Opening WhatsApp… no WhatsApp? Use Copy.' : 'Opening your Messages app…', 'ok');
+  } catch {
+    toast('Could not open it — copy the message instead.', 'err');
+  }
+}
 
 /* ---------------------------------------------------------------- shell/nav */
 const NAV = [
@@ -494,7 +514,15 @@ async function openSmsSheet(feeId, { afterPayment = false } = {}) {
       <span id="sms-count">${data.body.length} characters</span>
       <span>Kind: ${data.kind === 'paid' ? 'payment received' : 'payment reminder'}</span>
     </div>
-    ${!data.smsReady ? `<div class="alert error" style="margin-top:14px">${ICON.alert}<div><strong>SMS provider not connected — nothing can be sent yet.</strong><ol>${setupList}</ol></div></div>` : ''}
+    <div class="row wrap" style="margin-top:10px">
+      <button class="btn sm" id="sms-copy">${ICON.copy} Copy text</button>
+      ${data.waLink ? `<button class="btn sm" id="sms-whatsapp">${ICON.sms} Send on WhatsApp</button>` : ''}
+      ${data.waLink ? `<button class="btn sm" id="sms-phoneapp">${ICON.phone} Use my SMS app</button>` : ''}
+    </div>
+    <p class="tiny muted" style="margin-top:6px">WhatsApp and “my SMS app” send from your own phone — free, and no Twilio account is involved.</p>
+    ${data.toNeedsFixing || data.phoneLooksMissing ? `<div class="alert warn" style="margin-top:12px">${ICON.alert}<div>${data.phoneLooksMissing ? 'This student has no parent phone number, so nothing can be sent. Add it on the student page.' : `The stored number “${esc(data.to || '')}” is not a complete international number. Open the student and save it as +91 followed by 10 digits.`}</div></div>` : ''}
+    ${!data.smsReady ? `<div class="alert error" style="margin-top:12px">${ICON.alert}<div><strong>SMS provider not connected — nothing can be sent through Twilio yet.</strong><ol>${setupList}</ol>${data.waLink ? 'Meanwhile: use <strong>Send on WhatsApp</strong> above, it needs no setup.' : ''}</div></div>` : ''}
+    ${data.smsReady && (data.smsBlocked || []).length ? `<div class="alert warn" style="margin-top:12px">${ICON.alert}<div><strong>The send will fail until this is fixed</strong><ol>${data.smsBlocked.map((b) => `<li>${esc(b)}</li>`).join('')}</ol></div></div>` : ''}
   `;
 
   const footer = !data.smsReady
@@ -509,6 +537,13 @@ async function openSmsSheet(feeId, { afterPayment = false } = {}) {
       const ta = root.querySelector('#sms-body');
       const count = root.querySelector('#sms-count');
       ta.addEventListener('input', () => { count.textContent = `${ta.value.length} characters`; });
+      const digits = String(data.to || '').replace(/\D/g, '');
+      const copyBtn = root.querySelector('#sms-copy');
+      if (copyBtn) copyBtn.addEventListener('click', () => copyText(ta.value.trim(), 'Message copied'));
+      const waBtn = root.querySelector('#sms-whatsapp');
+      if (waBtn) waBtn.addEventListener('click', () => openShareTarget('whatsapp', digits, ta.value.trim()));
+      const smsAppBtn = root.querySelector('#sms-phoneapp');
+      if (smsAppBtn) smsAppBtn.addEventListener('click', () => openShareTarget('sms', digits, ta.value.trim()));
       const settingsBtn = root.querySelector('#sms-settings');
       if (settingsBtn) settingsBtn.addEventListener('click', () => { closeSheet(); location.hash = '#/settings'; });
       const sendBtn = root.querySelector('#sms-send');
@@ -536,9 +571,9 @@ async function openSmsSheet(feeId, { afterPayment = false } = {}) {
             if (result.ok) {
               showResultSheet({ ok: true, sms: result.sms, to: data.to });
             } else if (result.reason === 'not_configured') {
-              showResultSheet({ ok: false, noteConfigured: true, sms: result.sms, setup: result.setup || [] });
+              showResultSheet({ ok: false, noteConfigured: true, sms: result.sms, setup: result.setup || [], blockers: result.blockers || [], waLink: result.waLink, digits });
             } else {
-              showResultSheet({ ok: false, sms: result.sms, message: result.message });
+              showResultSheet({ ok: false, sms: result.sms, message: result.message, explain: result.explain, waLink: result.waLink, digits });
             }
           } catch (err) {
             const alreadySent = err.data && err.data.alreadySent;
@@ -551,18 +586,36 @@ async function openSmsSheet(feeId, { afterPayment = false } = {}) {
   });
 }
 
-function showResultSheet({ ok, sms, message, duplicate, noteConfigured, setup = [], to }) {
+function showResultSheet({ ok, sms, message, duplicate, noteConfigured, setup = [], to, explain, waLink, digits, blockers = [] }) {
   const setupList = setup.map((s) => `<li>${esc(s)}</li>`).join('');
+  const stepList = explain && explain.steps ? explain.steps.map((s) => `<li>${esc(s)}</li>`).join('') : '';
+  const blockerList = blockers.map((b) => `<li>${esc(b)}</li>`).join('');
+  // Twilio's more_info is an https:// link to its error page; only trust https here.
+  const moreInfo = (sms && sms.moreInfo) || (explain && explain.moreInfo) || '';
+  const info = String(moreInfo).startsWith('https://')
+    ? `<a class="tiny" href="${esc(moreInfo)}" target="_blank" rel="noopener">What Twilio says about this error</a>` : '';
+  const rawError = message || (sms && sms.error) || '';
   sheet({
     title: ok ? 'Message sent' : 'Message not sent',
     body: ok
       ? `<div class="alert ok">${ICON.check}<div><strong>Sent to ${esc((sms && sms.to) || to || 'parent')}</strong><br>at ${esc(fmtDateTime(sms && sms.sentAt))}${sms && sms.messageId ? `<br><span class="tiny">Message ID: ${esc(sms.messageId)}</span>` : ''}</div></div>
          <p class="tiny muted" style="margin-top:10px">Carrier delivery can take a minute. You can refresh the delivery status from the fee card if your provider reports an error later.</p>`
-      : `<div class="alert error">${ICON.alert}<div><strong>${esc(noteConfigured ? 'SMS provider is not set up yet' : 'The message was not sent')}</strong>
+      : `<div class="alert error">${ICON.alert}<div><strong>${esc(noteConfigured ? 'SMS provider is not set up yet' : (explain && explain.message) || 'The message was not sent')}</strong>
           ${duplicate ? '<br>A message was already sent for this fee, so it was not sent twice.' : ''}
-          ${message || (sms && sms.error) ? `<br>${esc(message || sms.error)}` : ''}
+          ${rawError ? `<br><span class="tiny">${esc(rawError)}</span>` : ''}
         </div></div>
+        ${stepList ? `<div class="alert info" style="margin-top:12px">${ICON.info}<div><strong>How to fix it</strong><ol>${stepList}</ol>${info}</div></div>` : ''}
+        ${blockerList ? `<div class="alert warn" style="margin-top:12px">${ICON.alert}<div><strong>Settings still need</strong><ol>${blockerList}</ol></div></div>` : ''}
         ${setupList ? `<div class="alert warn" style="margin-top:12px">${ICON.info}<div><strong>How to finish SMS setup</strong><ol>${setupList}</ol></div></div>` : ''}
+        ${waLink ? `<div class="card" style="margin-top:12px">
+            <div class="strong small">Send it for free instead</div>
+            <p class="tiny muted" style="margin-top:2px">This text goes out on your own phone — no Twilio account, no cost, no waiting.</p>
+            <div class="row" style="margin-top:8px">
+              <button class="btn sm primary" id="res-wa">${ICON.sms} WhatsApp</button>
+              <button class="btn sm" id="res-smsapp">${ICON.phone} My SMS app</button>
+              <button class="btn sm" id="res-copy">${ICON.copy} Copy</button>
+            </div>
+          </div>` : ''}
         <p class="tiny muted" style="margin-top:10px">This fee is marked <strong>not sent</strong>, so nothing is claimed as delivered.</p>`,
     footer: `<div class="btn-row">
         ${ok ? '' : `<button class="btn" id="go-settings">Settings</button>`}
@@ -571,6 +624,13 @@ function showResultSheet({ ok, sms, message, duplicate, noteConfigured, setup = 
     onMount(root) {
       const b = root.querySelector('#go-settings');
       if (b) b.addEventListener('click', () => { closeSheet(); location.hash = '#/settings'; });
+      const text = (sms && sms.body) || '';
+      const wa = root.querySelector('#res-wa');
+      if (wa) wa.addEventListener('click', () => openShareTarget('whatsapp', digits, text));
+      const app = root.querySelector('#res-smsapp');
+      if (app) app.addEventListener('click', () => openShareTarget('sms', digits, text));
+      const cp = root.querySelector('#res-copy');
+      if (cp) cp.addEventListener('click', () => copyText(text, 'Message copied'));
     },
   });
 }
@@ -931,7 +991,8 @@ async function viewStudentForm(seq, id) {
           <label class="field"><span class="lbl">Parent / guardian name</span>
             <input type="text" name="parentName" value="${esc(student.parentName)}" placeholder="Parent name" autocomplete="off" /></label>
           <label class="field"><span class="lbl">Parent phone</span>
-            <input type="tel" name="parentPhone" value="${esc(student.parentPhone)}" placeholder="+91 98765 43210" autocomplete="off" /></label>
+            <input type="tel" name="parentPhone" value="${esc(student.parentPhone)}" placeholder="98765 43210" autocomplete="off" />
+            <span class="hint">Local digits are fine — the country code (${esc((state.settings && state.settings.defaultCountryCode) || '+91')}) is added automatically on save.</span></label>
         </div>
         <div class="grid2" style="margin-bottom:10px">
           <label class="field"><span class="lbl">Monthly fee (${esc(CURRENCY())})</span>
@@ -1461,8 +1522,23 @@ async function viewSettings(seq) {
             <input type="password" name="authToken" placeholder="${settings.twilio.hasAuthToken ? esc(settings.twilio.authTokenMasked) + ' (saved — leave blank to keep)' : 'Paste your auth token'}" autocomplete="off" />
             <span class="hint">Stored on the server only; it is never sent back to the browser.</span></label>
           <label class="field" style="margin-bottom:10px"><span class="lbl">Sender number (E.164)</span>
-            <input type="tel" name="fromNumber" value="${esc(settings.twilio.fromNumber)}" placeholder="+14155551234" /></label>
+            <input type="tel" name="fromNumber" value="${esc(settings.twilio.fromNumber)}" placeholder="+14155551234" />
+            <span class="hint">A number your Twilio account owns. Your own mobile number or a brand name such as TUITION will be rejected.</span></label>
+          <label class="field" style="margin-bottom:10px"><span class="lbl">Messaging Service SID (optional)</span>
+            <input type="text" name="messagingServiceSid" value="${esc(settings.twilio.messagingServiceSid || '')}" placeholder="MGxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" autocapitalize="none" />
+            <span class="hint">Needed for an Indian alphanumeric sender ID (DLT-registered brand name). Console → Messaging → Messaging Services. If set, it is used instead of the sender number above.</span></label>
+          <div class="row" style="gap:8px;margin-bottom:10px">
+            <label class="field grow"><span class="lbl">Country code for saved numbers</span>
+              <input type="text" name="defaultCountryCode" value="${esc(settings.defaultCountryCode || '+91')}" maxlength="4" placeholder="+91" />
+              <span class="hint">Parent numbers typed as “98765 43210” are saved with this prefix.</span></label>
+          </div>
+          <div class="row" style="gap:8px;align-items:flex-end;margin-bottom:10px">
+            <label class="field grow"><span class="lbl">Send a test message to</span>
+              <input type="tel" name="testPhone" placeholder="+919876543210" /></label>
+            <button class="btn" type="button" id="test-sms">Test</button>
+          </div>
           <button class="btn block" type="button" id="verify-sms">Check Twilio connection</button>
+          ${(settings.smsBlocked || []).length ? `<div class="alert warn" style="margin-bottom:10px">${ICON.alert}<div><strong>Still needed</strong><ol>${settings.smsBlocked.map((b) => `<li>${esc(b)}</li>`).join('')}</ol></div></div>` : ''}
           <div id="verify-out" style="margin-top:8px"></div>
         </div>
         ${!settings.smsReady ? `<div class="alert warn" style="margin-top:10px">${ICON.alert}<div><strong>SMS setup needed.</strong> Parents won’t receive messages until a provider is connected.<ol>${setup.map((s) => `<li>${esc(s)}</li>`).join('')}</ol></div></div>` : `<div class="alert ok" style="margin-top:10px">${ICON.check}<div>SMS provider connected. Payment messages will be sent and their delivery status recorded.</div></div>`}
@@ -1517,18 +1593,56 @@ async function viewSettings(seq) {
         method: 'PATCH',
         body: {
           smsProvider: 'twilio',
-          twilio: { accountSid: fd.get('accountSid'), fromNumber: fd.get('fromNumber'), authToken: fd.get('authToken') || undefined },
+          defaultCountryCode: fd.get('defaultCountryCode') || '+91',
+          twilio: {
+            accountSid: fd.get('accountSid'),
+            fromNumber: fd.get('fromNumber'),
+            messagingServiceSid: fd.get('messagingServiceSid'),
+            authToken: fd.get('authToken') || undefined,
+          },
         },
       });
       const r = await api('/api/settings/verify-sms', { method: 'POST' });
-      out.innerHTML = `<div class="alert ok">${ICON.check}<div><strong>Connected</strong> to Twilio account “${esc(r.account.name || '')}” (${esc(r.account.status || '')}).</div></div>`;
+      state.settings = r.settings || state.settings;
+      const blockers = (r.blockers || []).map((b) => `<li>${esc(b)}</li>`).join('');
+      out.innerHTML = `<div class="alert ${r.account.isTrial ? 'warn' : 'ok'}">${r.account.isTrial ? ICON.alert : ICON.check}<div>
+          <strong>${r.account.isTrial ? 'Connected — but this is a Trial account' : `Connected to “${esc(r.account.name || '')}”`}</strong>
+          ${r.account.isTrial ? `<br>Status: ${esc(r.account.status || '')}. Only numbers you verified in the Twilio console can receive messages.` : ''}
+          ${r.warning ? `<br>${esc(r.warning)}` : ''}
+          ${blockers ? `<br><span class="tiny">Also needed: ${blockers}</span>` : ''}
+        </div></div>
+        ${!blockers && !r.account.isTrial ? `<p class="tiny muted" style="margin-top:6px">Credentials are valid and a sender is configured. Send a test below to confirm a real message arrives.</p>` : ''}`;
     } catch (err) {
-      out.innerHTML = `<div class="alert error">${ICON.alert}<div>${esc(err.message)}</div></div>`;
+      const e = err.data && err.data.explain;
+      out.innerHTML = `<div class="alert error">${ICON.alert}<div><strong>${esc((e && e.message) || err.message)}</strong>${err.data && err.data.blockers ? `<ol>${err.data.blockers.map((b) => `<li>${esc(b)}</li>`).join('')}</ol>` : ''}</div></div>`;
     } finally {
       btn.disabled = false;
       btn.textContent = 'Check Twilio connection';
     }
   });
+
+  const testBtn = view.querySelector('#test-sms');
+  if (testBtn) {
+    testBtn.addEventListener('click', async () => {
+      const out = view.querySelector('#verify-out');
+      const to = (form.querySelector('[name=testPhone]').value || '').trim();
+      if (!to) { toast('Type the number to test with first.', 'err'); return; }
+      testBtn.disabled = true;
+      testBtn.textContent = 'Sending…';
+      try {
+        const r = await api('/api/settings/test-sms', { method: 'POST', body: { to } });
+        const e = r.explain;
+        out.innerHTML = r.ok
+          ? `<div class="alert ok">${ICON.check}<div><strong>Test accepted</strong><br>${esc(r.to)} — provider status: ${esc(r.providerStatus || 'queued')}${r.messageId ? `<br><span class="tiny">Message ID: ${esc(r.messageId)}</span>` : ''}</div></div>`
+          : `<div class="alert error">${ICON.alert}<div><strong>${esc((e && e.message) || r.message || 'The test message was not sent')}</strong><br><span class="tiny">${esc(r.message || '')}</span>${e && e.steps ? `<ol>${e.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>` : ''}${String(r.moreInfo || '').startsWith('https://') ? `<a class="tiny" href="${esc(r.moreInfo)}" target="_blank" rel="noopener">What Twilio says about this error</a>` : ''}</div></div>`;
+      } catch (err) {
+        out.innerHTML = `<div class="alert error">${ICON.alert}<div>${esc(err.message)}</div></div>`;
+      } finally {
+        testBtn.disabled = false;
+        testBtn.textContent = 'Test';
+      }
+    });
+  }
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -1542,9 +1656,11 @@ async function viewSettings(seq) {
           teacherName: fd.get('teacherName'),
           currency: fd.get('currency') || '₹',
           smsProvider: fd.get('smsProvider'),
+          defaultCountryCode: fd.get('defaultCountryCode') || '+91',
           twilio: {
             accountSid: fd.get('accountSid') || '',
             fromNumber: fd.get('fromNumber') || '',
+            messagingServiceSid: fd.get('messagingServiceSid') || '',
             authToken: fd.get('authToken') || undefined,
           },
           templates: { paid: fd.get('tplPaid'), reminder: fd.get('tplReminder') },

@@ -137,7 +137,12 @@ them). Point your domain's A record at the server's IP first.
    *Add to Home screen*.
 2. **Create your teacher account** on first visit — do this immediately, since anyone who finds the
    URL before you do could claim it.
-3. **Set the SMS provider** in Settings (Twilio SID, token, sender number) so parent messages send.
+3. **Set the SMS provider** in Settings (Twilio SID, token, sender number — or a Messaging Service
+   SID for an Indian DLT sender ID) and then **send yourself a test message** from that same screen.
+   A green “Connected” only proves the credentials: a **Trial** account still refuses every parent
+   number you have not verified, and only the test reveals that. If you would rather not pay per SMS,
+   leave the provider on **None** and use the WhatsApp / Copy buttons on the message screen — they
+   cost nothing and need no setup. See *Connecting real SMS* in README.md.
 
 ## Backups (do this monthly)
 

@@ -6,7 +6,11 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "seed": "node seed.js"
+    "seed": "node seed.js",
+    "test": "node --test test/sms-helpers.test.js",
+    "test:e2e": "bash test/sms-e2e.sh",
+    "test:ui": "node test/ui-sms.test.js",
+    "test:all": "npm test && npm run test:e2e && npm run test:ui"
   },
   "engines": {
     "node": ">=18"
