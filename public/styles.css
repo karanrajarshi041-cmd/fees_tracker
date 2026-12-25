@@ -342,6 +342,28 @@ select { appearance: none; background-image: url("data:image/svg+xml;utf8,<svg x
   margin-bottom: 14px;
 }
 
+/* ------------------------------------------------------- auth tabs */
+.seg.auth-tabs { margin-top: 18px; border-radius: 12px; }
+.seg.auth-tabs button {
+  display: flex; align-items: center; justify-content: center; gap: 7px;
+  min-height: 46px; font-size: .86rem;
+}
+.seg.auth-tabs button svg { width: 16px; height: 16px; stroke-width: 2; flex: none; }
+.seg.auth-tabs button.on { background: var(--primary); color: #fff; }
+.seg.auth-tabs button:not(.on) { background: #fff; }
+.seg.auth-tabs button:not(.on):active { background: var(--primary-soft); }
+
+/* password reveal control */
+.pw-wrap { position: relative; display: block; }
+.pw-wrap > input { padding-right: 46px; }
+.pw-toggle {
+  position: absolute; right: 5px; top: 50%; transform: translateY(-50%);
+  width: 36px; height: 36px; display: grid; place-items: center;
+  border: 0; background: transparent; color: var(--muted); cursor: pointer; border-radius: 10px;
+}
+.pw-toggle svg { width: 19px; height: 19px; stroke-width: 1.9; }
+.pw-toggle:hover { background: var(--primary-soft); color: var(--primary); }
+
 /* ------------------------------------------------------------- desktop */
 @media (min-width: 860px) {
   main.view { max-width: 860px; padding-bottom: 30px; }

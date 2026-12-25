@@ -10,6 +10,11 @@ const state = { session: null, settings: null, students: [], routeSeq: 0 };
 const TOKEN_KEY = 'tt_token';
 const getToken = () => { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; } };
 const setToken = (t) => { try { t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY); } catch { /* private mode */ } };
+// Remembering the last username on this device is what lets a returning teacher
+// log straight back into their old records instead of creating a second account.
+const LAST_USER_KEY = 'tt_last_user';
+const getLastUser = () => { try { return localStorage.getItem(LAST_USER_KEY) || ''; } catch { return ''; } };
+const setLastUser = (u) => { try { u ? localStorage.setItem(LAST_USER_KEY, String(u).slice(0, 80)) : localStorage.removeItem(LAST_USER_KEY); } catch { /* private mode */ } };
 let currentSheet = null;
 
 const esc = (v) =>
@@ -167,6 +172,9 @@ const ICON = {
   logout: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4H5.5v16H9"/><path d="M14 8l4 4-4 4M18 12H9"/></svg>',
   edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4l10-10-4-4L4 16z"/><path d="M13.5 5.5 18 10"/></svg>',
   search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>',
+  eye: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12S6 5.6 12 5.6 21.5 12 21.5 12 18 18.4 12 18.4 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg>',
+  eyeOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4l16 16"/><path d="M9.6 5.9A9.7 9.7 0 0 1 12 5.6c6 0 9.5 6.4 9.5 6.4a17.4 17.4 0 0 1-2.6 3.4"/><path d="M6.2 8A16.7 16.7 0 0 0 2.5 12S6 18.4 12 18.4c1.4 0 2.7-.4 3.9-1.1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>',
+  key: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="12" r="3.5"/><path d="M11.5 12H21l-1.6 3H17l-1.4 2.6"/><path d="M18 12v2.6"/></svg>',
 };
 
 /* ---------------------------------------------------------------- shell/nav */
@@ -206,45 +214,193 @@ function setHeader({ title, sub = '', back = '' }) {
 }
 
 /* -------------------------------------------------------------------- auth */
-function renderAuth(errorMsg = '') {
-  const needsSetup = state.session && state.session.needsSetup;
+/* The sign-in screen is a two-tab card:
+     "Log in"      — a returning teacher signs in and gets their old records back.
+     "New account" — offered only when this server has no account yet.
+   authAccount is refreshed from /api/session and from the login/setup error
+   payloads, so the tabs always reflect what the server actually holds. */
+let authTab = '';
+let authDraft = { username: '' };
+let authLockUntil = 0;
+let authLockTimer = null;
+let authAccount = { hasAccount: false, usernameHint: '', accountCount: 0, hasRecords: false };
+
+function syncAuthAccount(src) {
+  if (!src || typeof src !== 'object') return;
+  const hasAccount = typeof src.hasAccount === 'boolean'
+    ? src.hasAccount
+    : (typeof src.needsSetup === 'boolean' ? !src.needsSetup : undefined);
+  if (hasAccount === undefined) return;
+  authAccount = {
+    hasAccount,
+    usernameHint: String(src.usernameHint || ''),
+    accountCount: Number(src.accountCount) || (hasAccount ? 1 : 0),
+    hasRecords: Boolean(src.hasRecords),
+  };
+}
+
+function hintLine() {
+  if (!authAccount.hasAccount || !authAccount.usernameHint) return '';
+  return `<div class="alert info">${ICON.info}<div>This server has ${authAccount.accountCount > 1 ? `${authAccount.accountCount} accounts` : 'one account'} — the username looks like <strong class="mono">${esc(authAccount.usernameHint)}</strong>. Sign in to open your previous records.</div></div>`;
+}
+
+function passwordField(autocomplete, placeholder) {
+  return `
+    <label class="field">
+      <span class="lbl">Password</span>
+      <span class="pw-wrap">
+        <input id="auth-password" type="password" name="password" autocomplete="${autocomplete}" placeholder="${placeholder}" required />
+        <button type="button" class="pw-toggle" id="pw-toggle" aria-label="Show password">${ICON.eye}</button>
+      </span>
+    </label>`;
+}
+
+function renderAuth(errorMsg = '', opts = {}) {
+  if (opts.tab) authTab = opts.tab;
+  if (!authTab) authTab = authAccount.hasAccount ? 'login' : 'setup';
+  const isLogin = authTab === 'login';
+  const locked = authLockUntil > Date.now();
+  const typedUser = authDraft.username || getLastUser();
+
+  let body = '';
+  if (isLogin) {
+    if (!authAccount.hasAccount) {
+      body = `
+        <div class="alert info" style="margin-top:16px">${ICON.info}<div>No account exists on this server yet. Your old records — if any — are still stored here; creating an account unlocks them and deletes nothing.</div></div>
+        <button class="btn primary block" type="button" data-tab="setup" style="margin-top:14px">${ICON.plus}Create the first account</button>`;
+    } else {
+      body = `
+        ${!typedUser ? hintLine() : ''}
+        <form id="auth-form" class="stack" style="margin-top:${!typedUser && authAccount.usernameHint ? '16px' : '2px'}">
+          <label class="field">
+            <span class="lbl">Username</span>
+            <input id="auth-username" type="text" name="username" value="${esc(typedUser)}" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="your username" required />
+            ${getLastUser() ? '<span class="hint">Last used on this device. Any capitalisation or extra spaces are fine.</span>' : ''}
+          </label>
+          ${passwordField('current-password', 'Your password')}
+          <button class="btn primary block" type="submit" style="margin-top:6px" ${locked ? 'disabled' : ''}>${locked ? 'Locked — try again shortly' : 'Log in and open my records'}</button>
+          <div class="center" style="margin-top:2px"><button class="btn ghost sm" type="button" data-tab="setup">Never signed in here? Create a new account</button></div>
+        </form>`;
+    }
+  } else if (authAccount.hasAccount) {
+    body = `
+      <div class="alert warn" style="margin-top:16px">${ICON.alert}<div>This server already has a teacher account, so a second one cannot be created from here — that would leave your old records locked behind the first login.</div></div>
+      ${hintLine()}
+      <button class="btn primary block" type="button" data-tab="login" style="margin-top:14px">${ICON.key}Go to Log in</button>`;
+  } else {
+    body = `
+      ${authAccount.hasRecords ? `<div class="alert ok" style="margin-bottom:2px">${ICON.check}<div>Existing student, fee and attendance records were found on this server. Creating your account unlocks them — nothing is deleted.</div></div>` : ''}
+      <form id="auth-form" class="stack" style="margin-top:2px">
+        <label class="field"><span class="lbl">Your name</span><input type="text" name="name" autocomplete="name" placeholder="e.g. Sukdeb Karan" required /></label>
+        <label class="field">
+          <span class="lbl">Username</span>
+          <input id="auth-username" type="text" name="username" value="${esc(typedUser)}" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="at least 3 characters" required />
+        </label>
+        ${passwordField('new-password', 'At least 8 characters')}
+        <label class="field"><span class="lbl">Confirm password</span><input type="password" name="confirm" autocomplete="new-password" placeholder="Type it once more" required /></label>
+        <button class="btn primary block" type="submit" style="margin-top:6px">Create account and open my records</button>
+        <div class="center" style="margin-top:2px"><button class="btn ghost sm" type="button" data-tab="login">I already have an account — log in</button></div>
+      </form>`;
+  }
+
   appEl.innerHTML = `
   <div class="auth-wrap">
     <div class="auth-logo">T</div>
     <h1 style="font-size:1.5rem">Tuition Tracker</h1>
-    <p class="muted small" style="margin-top:6px">${needsSetup ? 'Create your teacher account to keep student and fee records private.' : 'Sign in to see your students, fees and attendance.'}</p>
-    ${errorMsg ? `<div class="alert error" style="margin-top:16px">${ICON.alert}<div>${esc(errorMsg)}</div></div>` : ''}
-    <form id="auth-form" class="stack" style="margin-top:18px">
-      ${needsSetup ? `<label class="field"><span class="lbl">Your name</span><input type="text" name="name" autocomplete="name" placeholder="e.g. Sukdeb Karan" required /></label>` : ''}
-      <label class="field"><span class="lbl">Username</span><input type="text" name="username" autocomplete="username" autocapitalize="none" placeholder="username" required /></label>
-      <label class="field"><span class="lbl">Password</span><input type="password" name="password" autocomplete="${needsSetup ? 'new-password' : 'current-password'}" placeholder="${needsSetup ? 'At least 8 characters' : 'Your password'}" required /></label>
-      ${needsSetup ? `<label class="field"><span class="lbl">Confirm password</span><input type="password" name="confirm" autocomplete="new-password" required /></label>` : ''}
-      <button class="btn primary block" type="submit" style="margin-top:6px">${needsSetup ? 'Create account' : 'Sign in'}</button>
-    </form>
-    <p class="tiny muted" style="margin-top:18px;text-align:center">Records are stored only on this server. ${needsSetup ? '' : 'Forgot your password? Ask whoever administers this server to reset the data file.'}</p>
+    <p class="muted small" style="margin-top:6px">${isLogin ? 'Sign in with the username and password you used before — your students, fees and attendance stay on this server.' : 'Create your teacher account to keep student and fee records private.'}</p>
+    <div class="seg auth-tabs" role="tablist" aria-label="Account">
+      <button type="button" role="tab" aria-selected="${isLogin}" class="${isLogin ? 'on' : ''}" data-tab="login">${ICON.key}<span>Log in</span></button>
+      <button type="button" role="tab" aria-selected="${!isLogin}" class="${!isLogin ? 'on' : ''}" data-tab="setup">${ICON.plus}<span>New account</span></button>
+    </div>
+    ${errorMsg ? `<div class="alert error" style="margin-top:14px">${ICON.alert}<div>${esc(errorMsg)}</div>${locked ? '<div class="tiny" id="lock-count"></div>' : ''}</div>` : ''}
+    ${body}
+    <p class="tiny muted" style="margin-top:18px;text-align:center">Records are stored only on this server. ${isLogin ? 'Forgotten your password? Ask whoever administers this server to reset the data file.' : 'Nothing is deleted when an account is created.'}</p>
   </div>`;
 
+  const tabs = appEl.querySelectorAll('.auth-tabs button, [data-tab]');
+  tabs.forEach((btn) => btn.addEventListener('click', () => {
+    const userEl = document.getElementById('auth-username');
+    if (userEl) authDraft.username = userEl.value;
+    renderAuth('', { tab: btn.dataset.tab });
+  }));
+
+  const pwBtn = document.getElementById('pw-toggle');
+  if (pwBtn) {
+    pwBtn.addEventListener('click', () => {
+      const pw = document.getElementById('auth-password');
+      const show = pw.type === 'password';
+      pw.type = show ? 'text' : 'password';
+      pwBtn.innerHTML = show ? ICON.eyeOff : ICON.eye;
+      pwBtn.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+      pw.focus();
+    });
+  }
+
+  if (locked) startLockCountdown();
+
   const form = document.getElementById('auth-form');
+  if (!form) return;
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(form);
-    const btn = form.querySelector('button');
+    const username = String(fd.get('username') || '').trim();
+    const password = String(fd.get('password') || '');
+    const btn = form.querySelector('button[type=submit]');
+    authDraft.username = username;
     btn.disabled = true;
+    btn.textContent = isLogin ? 'Signing in…' : 'Creating account…';
     try {
       let result;
-      if (needsSetup) {
-        if (String(fd.get('password')) !== String(fd.get('confirm'))) throw new Error('Passwords do not match.');
-        result = await api('/api/setup', { method: 'POST', body: { name: fd.get('name'), username: fd.get('username'), password: fd.get('password') } });
+      if (isLogin) {
+        result = await api('/api/login', { method: 'POST', body: { username, password } });
       } else {
-        result = await api('/api/login', { method: 'POST', body: { username: fd.get('username'), password: fd.get('password') } });
+        if (password !== String(fd.get('confirm') || '')) throw new Error('Passwords do not match.');
+        result = await api('/api/setup', { method: 'POST', body: { name: fd.get('name'), username, password } });
       }
       if (result && result.token) setToken(result.token);
+      setLastUser(username);
+      authDraft = { username: '' };
+      authLockUntil = 0;
+      authTab = 'login';
       await boot();
       location.hash = '#/dashboard';
+      toast(isLogin ? `Welcome back, ${result.teacherName || username}` : 'Account created — your records are ready', 'ok');
     } catch (err) {
-      renderAuth(err.message);
+      const d = err.data || {};
+      syncAuthAccount(d);
+      if (d.reason === 'locked') {
+        // Trust the server's remaining lock time (a 3s floor avoids a 0:00 flash);
+        // if the guess is ever short, the next attempt simply returns 429 again.
+        authLockUntil = Date.now() + Math.max(3, Number(d.retryInSecs) || 600) * 1000;
+        renderAuth(err.message, { tab: 'login' });
+        return;
+      }
+      if (d.reason === 'account_exists') { renderAuth(err.message, { tab: 'login' }); return; }
+      if (d.reason === 'no_account') { renderAuth(err.message, { tab: 'setup' }); return; }
+      const extra = d.attemptsLeft !== undefined && d.attemptsLeft <= 3 && d.attemptsLeft > 0 ? ` (${d.attemptsLeft} attempt${d.attemptsLeft === 1 ? '' : 's'} left before a short lock)` : '';
+      renderAuth(`${err.message}${extra}`, { tab: isLogin ? 'login' : 'setup' });
     }
   });
+}
+
+function startLockCountdown() {
+  if (authLockTimer) clearInterval(authLockTimer);
+  const tick = () => {
+    const left = Math.ceil((authLockUntil - Date.now()) / 1000);
+    const label = document.getElementById('lock-count');
+    const btn = authTab === 'login' ? document.querySelector('#auth-form button[type=submit]') : null;
+    if (left <= 0) {
+      clearInterval(authLockTimer);
+      authLockTimer = null;
+      authLockUntil = 0;
+      if (btn) { btn.disabled = false; btn.textContent = 'Log in and open my records'; }
+      if (label) label.textContent = 'You can try again now.';
+      return;
+    }
+    if (label) label.textContent = `Try again in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}.`;
+  };
+  tick();
+  authLockTimer = setInterval(tick, 1000);
 }
 
 /* ----------------------------------------------------------------- payment */
@@ -1243,6 +1399,7 @@ async function viewMore(seq) {
     setToken('');
     state.session = { authed: false, needsSetup: false };
     state.settings = null;
+    authTab = 'login';        // a signed-out teacher lands back on the Log in tab
     renderAuth();
   });
 }
@@ -1488,10 +1645,13 @@ async function render() {
 async function boot() {
   const s = await api('/api/session');
   state.session = s;
+  syncAuthAccount(s);
   if (!s.authed) {
     state.settings = null;
     return renderAuth();
   }
+  if (authLockTimer) { clearInterval(authLockTimer); authLockTimer = null; }
+  authLockUntil = 0;
   try {
     const r = await api('/api/settings');
     state.settings = r.settings;
