@@ -521,8 +521,8 @@ async function openSmsSheet(feeId, { afterPayment = false } = {}) {
     </div>
     <p class="tiny muted" style="margin-top:6px">WhatsApp and “my SMS app” send from your own phone — free, and no Twilio account is involved.</p>
     ${data.toNeedsFixing || data.phoneLooksMissing ? `<div class="alert warn" style="margin-top:12px">${ICON.alert}<div>${data.phoneLooksMissing ? 'This student has no parent phone number, so nothing can be sent. Add it on the student page.' : `The stored number “${esc(data.to || '')}” is not a complete international number. Open the student and save it as +91 followed by 10 digits.`}</div></div>` : ''}
-    ${!data.smsReady ? `<div class="alert error" style="margin-top:12px">${ICON.alert}<div><strong>SMS provider not connected — nothing can be sent through Twilio yet.</strong><ol>${setupList}</ol>${data.waLink ? 'Meanwhile: use <strong>Send on WhatsApp</strong> above, it needs no setup.' : ''}</div></div>` : ''}
-    ${data.smsReady && (data.smsBlocked || []).length ? `<div class="alert warn" style="margin-top:12px">${ICON.alert}<div><strong>The send will fail until this is fixed</strong><ol>${data.smsBlocked.map((b) => `<li>${esc(b)}</li>`).join('')}</ol></div></div>` : ''}
+    ${!data.smsReady ? `<div class="alert error" style="margin-top:12px">${ICON.alert}<div><strong>${(state.settings && state.settings.smsProvider) === 'twilio' ? 'Twilio is saved, but these settings cannot send yet.' : 'SMS provider not connected — nothing can be sent through Twilio yet.'}</strong><ol>${setupList}</ol>${data.waLink ? 'Meanwhile: use <strong>Send on WhatsApp</strong> above, it needs no setup.' : ''}</div></div>` : ''}
+    ${(data.smsBlocked || []).length ? `<div class="alert warn" style="margin-top:12px">${ICON.alert}<div><strong>${data.smsReady ? 'The send will fail until this is fixed' : 'What is still wrong with SMS'}</strong><ol>${data.smsBlocked.map((b) => `<li>${esc(b)}</li>`).join('')}</ol></div></div>` : ''}
   `;
 
   const footer = !data.smsReady
@@ -1636,7 +1636,10 @@ async function viewSettings(seq) {
           ? `<div class="alert ok">${ICON.check}<div><strong>Test accepted</strong><br>${esc(r.to)} — provider status: ${esc(r.providerStatus || 'queued')}${r.messageId ? `<br><span class="tiny">Message ID: ${esc(r.messageId)}</span>` : ''}</div></div>`
           : `<div class="alert error">${ICON.alert}<div><strong>${esc((e && e.message) || r.message || 'The test message was not sent')}</strong><br><span class="tiny">${esc(r.message || '')}</span>${e && e.steps ? `<ol>${e.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>` : ''}${String(r.moreInfo || '').startsWith('https://') ? `<a class="tiny" href="${esc(r.moreInfo)}" target="_blank" rel="noopener">What Twilio says about this error</a>` : ''}</div></div>`;
       } catch (err) {
-        out.innerHTML = `<div class="alert error">${ICON.alert}<div>${esc(err.message)}</div></div>`;
+        // The server refuses a test before dialling Twilio when the sender is
+        // unusable, and returns the list of what is wrong. Show the list.
+        const b = (err.data && err.data.blockers) || [];
+        out.innerHTML = `<div class="alert error">${ICON.alert}<div><strong>${esc(err.message)}</strong>${b.length ? `<ol>${b.map((x) => `<li>${esc(x)}</li>`).join('')}</ol>` : ''}</div></div>`;
       } finally {
         testBtn.disabled = false;
         testBtn.textContent = 'Test';

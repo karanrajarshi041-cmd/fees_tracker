@@ -9,11 +9,15 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-let JSDOM;
-try {
-  ({ JSDOM } = require('jsdom'));
-} catch {
-  console.log('skipped: jsdom is not installed (npm i -D jsdom). Run sms-e2e.sh + sms-helpers.test.js instead.');
+let JSDOM = null;
+// jsdom is deliberately not a dependency of this zero-dependency app. Install it
+// with `npm i -D jsdom` to run this suite; otherwise it skips and reports why.
+for (const from of ['jsdom', process.env.JSDOM_PATH, '/tmp/jstest/node_modules/jsdom']) {
+  if (!from) continue;
+  try { ({ JSDOM } = require(from)); break; } catch { /* try the next place */ }
+}
+if (!JSDOM) {
+  console.log('skipped: jsdom is not installed (npm i -D jsdom). Run npm test and npm run test:e2e instead.');
   process.exit(0);
 }
 
@@ -55,6 +59,10 @@ const FAIL_BODY = {
 };
 
 const calls = [];
+// 'default' walks the happy-ish trial path; 'noSender' is the state a saved
+// Indian mobile number in the Sender box leaves the app in.
+let mode = 'default';
+const NOT_A_SENDER = '“8900654896” is not a Twilio sender. Twilio sells no Indian numbers: use a number from console -> Phone Numbers -> Active typed as +14155551234, or put your DLT-registered sender ID inside a Messaging Service and enter its MG... SID below.';
 const apiStub = (url, opts = {}) => {
   const u = String(url);
   const method = (opts.method || 'GET').toUpperCase();
@@ -67,6 +75,10 @@ const apiStub = (url, opts = {}) => {
     return json({ ok: true, account: { name: 'Tuition Trial', status: 'active', type: 'test', isTrial: true }, senderKind: 'number', blockers: [], warning: TRIAL_WARNING });
   }
   if (u.includes('/api/settings/test-sms')) {
+    if (mode === 'noSender') {
+      // The server refuses before dialling Twilio and returns the blocker list.
+      return { ok: false, status: 400, json: async () => ({ ok: false, error: 'Finish the Twilio settings first.', blockers: [NOT_A_SENDER] }), text: async () => '{}' };
+    }
     return json({ ok: false, sent: false, to: '+919876543210', message: FAIL_BODY.message, explain: FAIL_BODY.explain, moreInfo: 'https://www.twilio.com/docs/errors/21612' });
   }
   if (u.endsWith('/api/settings') && method === 'PATCH') return json({ ok: true, settings: SETTINGS });
@@ -74,7 +86,9 @@ const apiStub = (url, opts = {}) => {
   if (u.includes('/api/server-info')) return json({ ok: true, lanAddresses: ['http://192.168.1.5:3000'], apkAvailable: true });
   if (u.includes('/sms/send')) return json(FAIL_BODY);
   if (u.includes('/sms/status')) return json({ ok: true, sms: { ...FAIL_BODY.sms } });
-  if (/\/api\/fees\/[^/]+\/sms$/.test(u)) return json(PREVIEW);
+  if (/\/api\/fees\/[^/]+\/sms$/.test(u)) {
+    return json(mode === 'noSender' ? { ...PREVIEW, smsReady: false, smsBlocked: [NOT_A_SENDER] } : PREVIEW);
+  }
   if (u.includes('/api/fees/generate')) return json({ ok: true, created: 0 });
   if (u.includes('/api/fees')) return json({ ok: true, month: '2026-12', monthLabel: 'December 2026', created: 0, fees: [{ id: 'f_1', studentId: 's_1', studentName: 'Riya', parentName: 'Mrs Das', parentPhone: '+919876543210', amount: 1500, status: 'due', month: '2026-12', monthLabel: 'December 2026', sms: null }], counts: { all: 1, paid: 0, due: 1, overdue: 0, upcoming: 0 }, methods: ['Cash'] });
   if (u.includes('/api/dashboard')) return json({ ok: true, counts: { students: 1, collected: 0, outstanding: 1500 }, due: [], paid: [], upcoming: [], months: [] });
@@ -97,7 +111,9 @@ w.open = w.open || (() => null);
 const script = w.document.createElement('script');
 script.textContent = fs.readFileSync(path.join(ROOT, 'public/app.js'), 'utf8')
   + '\n;window.__tt = { setState: (p) => Object.assign(state, p), getState: () => state };';
-w.document.body.appendChild(script);
+// head, not body: an inline <script>'s source is part of document.body.textContent,
+// which would leak app.js code into every text assertion below.
+w.document.head.appendChild(script);
 
 const d = w.document;
 const settle = (ms = 80) => new Promise((r) => setTimeout(r, ms));
@@ -189,6 +205,24 @@ let opened = [];
   w.closeSheet();
   w.__api = apiStub;
 
+  /* ---------------------------- a junk sender saved by an older version */
+  mode = 'noSender';
+  await w.openSmsSheet('f_1');
+  await settle();
+  check('the sheet still lists what is wrong when SMS cannot send', () => {
+    assert.match(d.body.textContent, /What is still wrong with SMS/);
+    assert.match(d.body.textContent, /is not a Twilio sender/);
+  });
+  check('a saved-but-unusable Twilio is described accurately', () => {
+    assert.match(d.body.textContent, /Twilio is saved, but these settings cannot send yet/);
+    assert.doesNotMatch(d.body.textContent, /SMS provider not connected/, 'it is connected, the sender is wrong');
+  });
+  check('the free routes are still offered in that state', () => {
+    assert.ok(d.querySelector('#sms-copy') && d.querySelector('#sms-whatsapp'), 'copy/whatsapp missing');
+  });
+  w.closeSheet();
+  mode = 'default';
+
   /* ---------------------------- Settings */
   await w.viewSettings(1);
   await settle(150);
@@ -211,6 +245,17 @@ let opened = [];
     assert.match(c.body, /9876543210/);
   });
   check('test send links the Twilio error page', () => assert.ok(out.querySelector('a[href*="errors/21612"]'), 'no link'));
+
+  mode = 'noSender';
+  form.querySelector('[name=testPhone]').value = '9477646296';
+  clicked(d.querySelector('#test-sms'));
+  await settle(200);
+  check('a refused test shows the blocker list, not just one line', () => {
+    assert.match(d.querySelector('#verify-out').textContent, /is not a Twilio sender/);
+    assert.match(d.querySelector('#verify-out').textContent, /Finish the Twilio settings first/);
+  });
+  mode = 'default';
+  d.querySelector('#verify-out').innerHTML = '';
 
   clicked(d.querySelector('#verify-sms'));
   await settle(200);

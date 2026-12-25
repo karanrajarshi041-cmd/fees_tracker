@@ -1,6 +1,6 @@
 /* Tuition Tracker service worker — makes the app installable and keeps the shell usable offline.
    Data requests to /api/ are never cached: they always go to the server (or fail loudly). */
-const CACHE = 'tt-shell-v4';
+const CACHE = 'tt-shell-v5';
 const SHELL = [
   '/',
   '/index.html',
