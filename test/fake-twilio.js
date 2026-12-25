@@ -18,12 +18,16 @@ const BEHAVIOUR = {
   ACauth: { account: { friendly_name: 'Tuition Live', status: 'active', type: 'full' }, send: 20003 },
   ACnone: { account: { friendly_name: 'Out of credit', status: 'suspended', type: 'full' }, send: 'balance' },
   ACreject: { account: null, send: 20003 }, // rejects the connection check itself
+  // What a trial account really says when there is no eligible sender number for
+  // the destination: no "trial account" phrase anywhere in it. See explainSmsError.
+  AC572: { account: { friendly_name: 'Tuition Trial', status: 'active', type: 'test' }, send: 572002 },
 };
 
 const TRIAL_TEXT = {
   21612: "This number has not been verified to receive messages from this account. You're using a trial account.",
   21606: 'The From phone number is invalid, unallocated, or not in your account.',
   20003: 'Authentication error: Account SID and Auth Token do not match.',
+  572002: "No Twilio trial phone number is assigned for messaging to this destination number. Please add the 'to' number as a verified recipient.",
 };
 
 const server = http.createServer((req, res) => {

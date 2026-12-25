@@ -125,6 +125,35 @@ CODE=$(api POST "/api/fees/$FID/sms/send" '{"body":"Hello again."}')
 eq "$CODE" 409 "resend guard blocks a duplicate message"
 has 'alreadySent' "$(out)" "and returns what was already sent"
 
+echo "-- a junk sender saved by an older version is refused before Twilio is dialed"
+api PATCH /api/settings '{"twilio":{"messagingServiceSid":"'"$SVC"'"}}' >/dev/null
+CODE=$(api PATCH /api/settings '{"twilio":{"fromNumber":"8900654896"}}')
+eq "$CODE" 200 "an Indian mobile is savable as From while a Messaging Service is in force"
+CODE=$(api PATCH /api/settings '{"twilio":{"messagingServiceSid":""}}')
+eq "$CODE" 200 "clearing the service is allowed"
+BODY=$(api GET /api/settings; out)
+has '"smsReady":false' "$BODY" "settings admit SMS is not ready"
+has 'not a Twilio sender' "$BODY" "and name the sender as the reason"
+CODE=$(api POST "/api/fees/$FID/sms/send" '{"resend":true,"body":"Hello Mrs Das."}')
+BODY=$(out)
+has '"reason":"not_configured"' "$BODY" "send refused without dialing Twilio"
+has 'not a Twilio sender' "$BODY" "the refusal carries the blocker list"
+CODE=$(api PATCH /api/settings '{"twilio":{"fromNumber":"8900654896"}}')
+eq "$CODE" 400 "with no Messaging Service the same value is rejected outright"
+api PATCH /api/settings '{"twilio":{"fromNumber":"+15005550006"}}' >/dev/null
+
+echo "-- Twilio's trial-sender error (code 572002) is explained, not dumped"
+SID_572=$(pad AC572)
+api PATCH /api/settings '{"twilio":{"accountSid":"'"$SID_572"'"}}' >/dev/null
+CODE=$(api POST /api/settings/verify-sms); has '"isTrial":true' "$(out)" "the account is still flagged as Trial"
+CODE=$(api POST "/api/fees/$FID/sms/send" '{"resend":true,"body":"Hello Mrs Das."}'); BODY=$(out)
+has '"reason":"trial_limit"' "$BODY" "572002 is recognised as the trial gate"
+has '(code 572002)' "$BODY" "the real Twilio code is shown"
+has 'Verified Caller IDs' "$BODY" "the fix names the console screen"
+hasnt 'does not sell Indian numbers' "$BODY" "no sender blame when the sender is a valid Twilio number"
+has 'wa.me' "$BODY" "and the free route is still offered"
+CODE=$(api GET "/api/fees/$FID"); has '"paidAt":null' "$(out)" "the fee stays unpaid after the refusal"
+
 echo "-- the malformed-URL crash is gone"
 curl -s -m 5 -o /dev/null "$B/%" >/dev/null
 curl -s -m 5 -o /dev/null "$B/%E0%A4%A" >/dev/null

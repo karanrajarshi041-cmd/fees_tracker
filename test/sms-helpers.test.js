@@ -20,6 +20,8 @@ const {
   validE164,
   validMessagingServiceSid,
   twilioSenderKind,
+  twilioBlockers,
+  smsSendReady,
   explainSmsError,
   renderTemplate,
   smsMoney,
@@ -91,6 +93,40 @@ test('a trial-account refusal says it is a trial', () => {
   assert.equal(e.reason, 'trial_limit');
   assert.match(e.message, /trial account/i);
   assert.ok(e.steps.length >= 2, 'must give actionable steps');
+});
+
+test('error 572002 is read as the trial gate, not as an unknown refusal', () => {
+  // The exact wording Twilio sends a trial account back, screenshot-verified:
+  // it contains no "trial account" phrase, so a text match on that alone missed it.
+  const err = {
+    message: "No Twilio trial phone number is assigned for messaging to this destination number. Please add the 'to' number as a verified recipient.",
+    code: 572002,
+  };
+  const e = explainSmsError(err, 'invalid_number');
+  assert.equal(e.reason, 'trial_limit');
+  assert.match(e.message, /Trial account/);
+  assert.ok(e.steps.some((x) => /Verified Caller IDs/.test(x)), 'names the screen to fix');
+  assert.ok(e.steps.some((x) => /does not sell Indian numbers/.test(x)), 'says the sender is wrong too');
+});
+
+test('572002 does not blame the sender when the sender is fine', () => {
+  const err = { message: 'No Twilio trial phone number is assigned for messaging to this destination number.', code: 572002 };
+  const good = explainSmsError(err, 'number');
+  assert.equal(good.reason, 'trial_limit');
+  assert.ok(!good.steps.some((x) => /Sender number/i.test(x)), `unexpected sender advice: ${good.steps.join(' | ')}`);
+  const svc = explainSmsError({ message: 'whatever', code: 572002 }, 'service');
+  assert.ok(svc.steps.some((x) => /Messaging Service SID is incomplete/i.test(x)) === false, 'service configured, no complaint');
+  assert.ok(svc.steps.some((x) => /Verified Caller IDs/.test(x)));
+});
+
+test('smsSendReady needs a sender Twilio can actually address', () => {
+  const base = { smsProvider: 'twilio', twilio: { accountSid: 'AC' + 'c'.repeat(32), authToken: 'x', fromNumber: '', messagingServiceSid: '' } };
+  assert.equal(smsSendReady(base), false, 'no sender at all');
+  assert.equal(smsSendReady({ ...base, twilio: { ...base.twilio, fromNumber: '8900654896' } }), false, 'an Indian mobile is not a Twilio sender');
+  assert.equal(smsSendReady({ ...base, twilio: { ...base.twilio, fromNumber: '+15005550006' } }), true);
+  assert.equal(smsSendReady({ ...base, twilio: { ...base.twilio, fromNumber: '8900654896', messagingServiceSid: 'MG' + 'd'.repeat(32) } }), true, 'a valid Messaging Service outranks a junk From number');
+  assert.equal(smsSendReady({ ...base, twilio: { ...base.twilio, authToken: '' } }), false, 'token required');
+  assert.equal(smsSendReady({ smsProvider: 'none', twilio: base.twilio }), false, 'provider off means no sends');
 });
 
 test('the common Twilio codes each get their own advice', () => {

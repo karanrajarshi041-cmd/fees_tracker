@@ -132,7 +132,8 @@ Every failure now says what Twilio said, in plain words, with the steps that fix
 
 | What you see | What it means | What to do |
 | --- | --- | --- |
-| “still a **Trial** account” | Twilio blocks trial accounts from any number you have not verified | Add the parent under console → Messaging → Tools → **Verified Caller IDs**, or upgrade (add a payment method). No setting in this app can bypass it |
+| “still a **Trial** account” / “No Twilio trial phone number is assigned” (572002) | Twilio blocks trial accounts from any number you have not verified | Add the parent under console → Messaging → Tools → **Verified Caller IDs**, or upgrade (add a payment method). No setting in this app can bypass it |
+| “`8900654896` is not a Twilio sender” | Twilio **sells no Indian numbers**, so your own mobile number can never be a sender | Use a number listed under console → Phone Numbers → Active, or register a DLT sender ID in a Messaging Service and enter its `MG…` SID |
 | “Sender number is not usable” (21606) | the From number is not owned by your account, or is a brand name | Use an Active number from console → Phone Numbers, or set a Messaging Service SID |
 | “not a complete phone number” | the student's number is stored without a country code | Open the student and save the number; existing records are repaired automatically on the next send |
 | “replied STOP” (21610) | the parent unsubscribed | Ask them to text START, or use WhatsApp |
@@ -141,6 +142,10 @@ Every failure now says what Twilio said, in plain words, with the steps that fix
 
 **A failed message never marks the fee as paid and never claims delivery.** The message is stored
 as `failed` with Twilio's error code, and the fee card shows it.
+
+If the sender box holds something Twilio can never use, the app **refuses the send instead of
+dialling Twilio** — no phantom "failed" entries, and Twilio is not billed its per-attempt fee. The
+same list appears in Settings, in the message sheet, and on the failure screen.
 
 ### Free routes: WhatsApp, your own SMS app, Copy
 

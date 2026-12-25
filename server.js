@@ -336,17 +336,22 @@ function twilioBlockers() {
   if (!t.accountSid || !t.authToken) out.push('Account SID and Auth Token are required.');
   const kind = twilioSenderKind(t);
   if (kind === 'none') out.push('Add a Twilio sender number, or a Messaging Service SID (needed for Indian numbers).');
-  if (kind === 'invalid_number') out.push(`“From number” must be E.164 (+ then 7-15 digits) — “${t.fromNumber}” is not.`);
+  if (kind === 'invalid_number') out.push(`“${t.fromNumber}” is not a Twilio sender. Twilio sells no Indian numbers: use a number from console → Phone Numbers → Active typed as +14155551234, or put your DLT-registered sender ID inside a Messaging Service and enter its MG… SID below.`);
   if (kind === 'invalid_service') out.push(`A Messaging Service SID looks like MG… (34 characters) — “${t.messagingServiceSid}” is not.`);
   return out;
 }
+/* A send needs credentials AND a sender Twilio can actually address. Presence of
+   some text in “Sender number” is not enough: with a junk value in it, every send
+   was attempted, failed at Twilio, and got charged as an attempt. */
+function smsSendReady(settings = db.settings) {
+  const t = (settings && settings.twilio) || {};
+  const kind = twilioSenderKind(t);
+  return Boolean(t.accountSid && t.authToken && (kind === 'number' || kind === 'service'));
+}
 function smsConfigured() {
   const s = db.settings;
-  if (s.smsProvider === 'twilio') {
-    const t = s.twilio || {};
-    return Boolean(t.accountSid && t.authToken && (t.fromNumber || t.messagingServiceSid));
-  }
-  return false;
+  if (s.smsProvider !== 'twilio') return false;
+  return smsSendReady(s);
 }
 function setupInstructions() {
   return [
@@ -411,7 +416,10 @@ function validMessagingServiceSid(value) {
 /* ------------------------------------------- provider error explanation */
 /* Turns a raw Twilio/HTTP failure into something the teacher can act on.
    Returns null when we have nothing useful to add. */
-function explainSmsError(err) {
+/* Turn a Twilio rejection into words a teacher can act on. `sender` is the kind of
+   sender currently configured; passing it in (instead of reading settings inside)
+   keeps the mapping testable and lets callers describe the whole picture. */
+function explainSmsError(err, sender = twilioSenderKind(db.settings.twilio || {})) {
   const msg = String((err && err.message) || '');
   const low = msg.toLowerCase();
   const code = err && Number(err.code);
@@ -422,15 +430,29 @@ function explainSmsError(err) {
       steps: ['Open twilio.com/console and copy both values again, from the dashboard of the account that owns the number.', 'In Settings, paste them with no spaces and save, then tap “Check Twilio connection”.'],
     };
   }
-  if (/trial account/i.test(low)) {
+  // Twilio words the trial gate in several ways. Error 572002 — "No Twilio trial
+  // phone number is assigned for messaging to this destination number" — is the one
+  // you get on a trial send, and it contains neither the phrase "trial account" nor
+  // any code this app looked at, so it used to fall through to a generic refusal.
+  if (code === 572002 || /trial account|trial phone number/i.test(low)) {
+    const kind = sender;
+    const steps = [
+      'Add the parent as a verified caller: Twilio console → Messaging → Tools → Verified Caller IDs → the number with +91.',
+      'To message any parent you must upgrade the Twilio account (add a payment method) — no setting in this app can bypass the trial limit.',
+    ];
+    // Say both things at once when the sender is also wrong: fixing only the
+    // verification still leaves a send that cannot be addressed.
+    if (kind === 'invalid_number' || kind === 'none') {
+      steps.push('Your sender is not usable either: Twilio sends only from a number it owns (console → Phone Numbers → Active) or from a Messaging Service. Twilio does not sell Indian numbers, so your own mobile number can never go in the “Sender number” box.');
+    }
+    if (kind === 'invalid_service') {
+      steps.push('The Messaging Service SID is incomplete — copy the whole MG… value from console → Messaging → Messaging Services.');
+    }
+    steps.push('Free alternative: tap “WhatsApp” below to send the same text without Twilio.');
     return {
       reason: 'trial_limit',
-      message: 'Your Twilio account is still a Trial account, so it only messages numbers you verified in the Twilio console.',
-      steps: [
-        'Add the parent as a verified caller: Twilio console → Messaging → Tools → Verified Caller IDs → the number with +91.',
-        'To message any parent you must upgrade the Twilio account (add a payment method) — no setting in this app can bypass the trial limit.',
-        'Free alternative: tap “WhatsApp” below to send the same text without Twilio.',
-      ],
+      message: 'Your Twilio account is still a Trial account: it refuses numbers you have not verified, and it has no trial sender number eligible for this destination.',
+      steps,
     };
   }
   if (code === 21608 || /not been verified|verified caller/i.test(low)) {
@@ -1216,18 +1238,23 @@ async function handleApi(req, res, url) {
         if (sid && !/^AC[0-9a-zA-Z]{32}$/.test(sid)) return fail(res, 400, 'An Account SID starts with AC and is 34 characters long.');
         s.twilio.accountSid = sid;
       }
-      if (body.twilio.fromNumber !== undefined) {
-        const from = str(body.twilio.fromNumber, 30).trim().replace(/[\s()-]/g, '');
-        // Blank is allowed only when a Messaging Service supplies the sender.
-        if (from && !validE164(from)) {
-          return fail(res, 400, `“${from}” is not a sender number. Use E.164: + then digits, e.g. +14155551234. A brand name such as TUITION must go through a Messaging Service instead.`);
-        }
-        s.twilio.fromNumber = from;
-      }
+      // The Service SID is checked first on purpose: when a valid Messaging
+      // Service is in force, Twilio ignores the From number entirely, so an old
+      // junk value there must not block saving the rest of the settings.
+      let serviceOk = validMessagingServiceSid(String(s.twilio.messagingServiceSid || ''));
       if (body.twilio.messagingServiceSid !== undefined) {
         const ms = str(body.twilio.messagingServiceSid, 40).trim();
         if (ms && !validMessagingServiceSid(ms)) return fail(res, 400, 'A Messaging Service SID starts with MG and is 34 characters long (console → Messaging → Messaging Services).');
         s.twilio.messagingServiceSid = ms;
+        serviceOk = validMessagingServiceSid(ms);
+      }
+      if (body.twilio.fromNumber !== undefined) {
+        const from = str(body.twilio.fromNumber, 30).trim().replace(/[\s()-]/g, '');
+        // Blank is allowed only when a Messaging Service supplies the sender.
+        if (from && !validE164(from) && !serviceOk) {
+          return fail(res, 400, `“${from}” is not a sender number. Use a number your Twilio account owns, in E.164: + then digits, e.g. +14155551234. Twilio sells no Indian numbers, so your own mobile number or a brand name such as TUITION has to go through a Messaging Service — enter its MG… SID in the box below.`);
+        }
+        s.twilio.fromNumber = from;
       }
       if (body.twilio.authToken) s.twilio.authToken = str(body.twilio.authToken, 200).trim();
       if (body.twilio.clearAuthToken) s.twilio.authToken = '';
@@ -1411,6 +1438,8 @@ module.exports = {
   validE164,
   validMessagingServiceSid,
   twilioSenderKind,
+  twilioBlockers,
+  smsSendReady,
   explainSmsError,
   renderTemplate,
   num,

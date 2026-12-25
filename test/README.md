@@ -13,6 +13,10 @@ throwaway `DATA_DIR`, so none of them can touch a real `data/db.json`.
 `node --test test/` (a bare directory) does not resolve in every Node version —
 always name the file, which is what `package.json` does.
 
+`test:ui` skips with a one-line notice when jsdom is absent, because this app stays
+zero-dependency. If jsdom is installed somewhere else, point the test at it:
+`JSDOM_PATH=/path/to/node_modules/jsdom node test/ui-sms.test.js`.
+
 ## `fake-twilio.js`
 
 `test/sms-e2e.sh` starts `test/fake-twilio.js` on port 39300 and boots the app with
@@ -27,6 +31,7 @@ kind of refusal a real Twilio account gives:
 | `ACbadfrom` | sends fail with code **21606** (bad sender number) |
 | `ACauth` | sends fail with code **20003** (bad credentials) |
 | `ACnone` | sends fail with code **20024** (no balance) |
+| `AC572` | account `type: "test"`; sends fail with code **572002** — Twilio's wording for a trial account with no eligible sender number, which contains no "trial account" phrase |
 
 Because the failure text comes from the mock and not from the app, the e2e run
 proves the app *surfaces* what Twilio actually said — the thing that used to be
