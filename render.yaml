@@ -1,0 +1,18 @@
+# Render Blueprint. NOTE: Free instances cannot attach a disk, and their filesystem is
+# ephemeral — records would be lost on every redeploy/restart. Uncomment `disk:` below and
+# use a paid plan (Starter $7/mo + $0.25/GB disk) if this holds real student data.
+services:
+  - type: web
+    name: tuition-tracker
+    runtime: node
+    plan: free                 # change to: starter
+    buildCommand: ""           # no dependencies to install
+    startCommand: node server.js
+    healthCheckPath: /healthz
+    envVars:
+      - key: DATA_DIR
+        value: /var/data
+    # disk:
+    #   name: tuition-data
+    #   mountPath: /var/data
+    #   sizeGB: 1

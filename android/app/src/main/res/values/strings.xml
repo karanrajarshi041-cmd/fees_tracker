@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Tuition Tracker</string>
+    <string name="setup_intro">This app talks to your Tuition Tracker server, where student and fee records are kept. Enter the address of your server to continue.</string>
+    <string name="server_address">Server address</string>
+    <string name="url_hint">http://192.168.1.5:3000</string>
+    <string name="connect">Connect</string>
+    <string name="clear_saved">Clear saved address</string>
+    <string name="first_run_help">Examples:\n• Computer on the same Wi-Fi: http://192.168.1.5:3000\n• Hosted server: https://tuition.example.com\n\nLong-press the screen any time to change this address.</string>
+    <string name="cleared">Saved address cleared. Enter the server address to reconnect.</string>
+    <string name="invalid_url">Please enter a valid address, for example http://192.168.1.5:3000</string>
+    <string name="no_app_for_link">No app can open this link</string>
+    <string name="share_with">Share with</string>
+    <string name="share_failed">Could not open the share sheet</string>
+    <string name="print_failed">Could not start printing</string>
+</resources>

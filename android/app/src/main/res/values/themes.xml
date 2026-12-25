@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Platform Material theme: no AppCompat/Material library needed, keeps the APK tiny -->
+    <style name="Theme.TuitionTracker" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorPrimary">#2a5bd7</item>
+        <item name="android:colorPrimaryDark">#1f47ab</item>
+        <item name="android:colorAccent">#2a5bd7</item>
+        <item name="android:windowBackground">#f3f5fa</item>
+        <item name="android:statusBarColor">#2a5bd7</item>
+        <item name="android:navigationBarColor">#ffffff</item>
+    </style>
+</resources>

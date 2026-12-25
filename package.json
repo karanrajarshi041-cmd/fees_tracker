@@ -1,0 +1,14 @@
+{
+  "name": "tuition-tracker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Tuition Tracker — students, fees, attendance and parent SMS for a tuition teacher. Zero dependencies.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "seed": "node seed.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

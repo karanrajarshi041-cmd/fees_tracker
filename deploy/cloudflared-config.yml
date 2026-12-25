@@ -1,0 +1,16 @@
+# Cloudflare named tunnel config — copy to:
+#   Linux/macOS: ~/.cloudflared/config.yml   (or /etc/cloudflared/config.yml for the service)
+#   Windows:     C:\Users\<YOU>\.cloudflared\config.yml
+#               and C:\Windows\System32\config\systemprofile\.cloudflared\config.yml for the service
+#
+# Get <TUNNEL-ID> from:  cloudflared tunnel create tuition-tracker
+# Then:                  cloudflared tunnel route dns tuition-tracker tuition.yourdomain.com
+
+tunnel: <TUNNEL-ID>
+credentials-file: C:\Users\<YOU>\.cloudflared\<TUNNEL-ID>.json
+
+ingress:
+  - hostname: tuition.yourdomain.com
+    service: http://localhost:3000
+  # keep the catch-all LAST — cloudflared refuses to start without it
+  - service: http_status:404

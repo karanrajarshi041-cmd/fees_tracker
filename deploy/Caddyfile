@@ -1,0 +1,6 @@
+# VPS: Caddy gets you HTTPS automatically (replace the domain).
+#   sudo cp Caddyfile /etc/caddy/Caddyfile && sudo systemctl reload caddy
+tuition.example.com {
+    encode gzip
+    reverse_proxy 127.0.0.1:3000
+}

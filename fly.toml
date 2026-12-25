@@ -1,0 +1,35 @@
+# Fly.io deployment (persistent volume included):
+#   fly launch --copy-config --no-deploy
+#   fly volumes create tuition_data --size 1 --region bom
+#   fly deploy
+app = "tuition-tracker"
+primary_region = "bom"          # Mumbai — closest to India; change to your region
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "3000"
+  DATA_DIR = "/data"
+
+[[mounts]]
+  source = "tuition_data"       # keeps data/db.json across deploys and restarts
+  destination = "/data"
+
+[http_service]
+  internal_port = 3000
+  force_https = true
+  auto_stop_machines = "suspend"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "10s"
+    method = "GET"
+    path = "/healthz"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
