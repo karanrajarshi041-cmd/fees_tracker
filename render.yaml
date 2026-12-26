@@ -6,7 +6,7 @@ services:
     name: tuition-tracker
     runtime: node
     plan: free                 # change to: starter
-    buildCommand: ""           # no dependencies to install
+    buildCommand: "npm ci --omit=dev" # installs hash-wasm (Argon2id password hashing)
     startCommand: node server.js
     healthCheckPath: /healthz
     envVars:

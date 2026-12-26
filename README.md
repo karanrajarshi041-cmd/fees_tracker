@@ -3,7 +3,8 @@
 A small, phone-first app for a tuition teacher to manage students, monthly fees, attendance and
 parent messages — with **real SMS sending** through Twilio.
 
-Built as a single zero-dependency Node.js app: no `npm install`, no build step, no database server.
+Built as a single small Node.js app: one install step (`npm ci` — the only dependency is
+`hash-wasm`, used for Argon2id password hashing), no build step, no database server.
 Records live in `data/db.json` on the machine you run it on.
 
 It runs in any browser, installs to an Android home screen as a PWA, and an Android APK
@@ -11,6 +12,7 @@ It runs in any browser, installs to an Android home screen as a PWA, and an Andr
 
 ```bash
 cd tuition-tracker
+npm ci             # one-time: installs hash-wasm (Argon2id password hashing)
 npm start          # or: node server.js
 # open http://localhost:3000
 ```
@@ -178,7 +180,14 @@ Notes:
 
 ## Protecting student data
 
-* Single teacher account; passwords hashed with **scrypt** and a per-user salt.
+* Single teacher account; passwords hashed with **Argon2id** (19 MiB memory, 2 iterations — the
+  OWASP minimum) and a fresh random per-password salt, stored as a one-way PHC string
+  (`$argon2id$v=19$m=19456,t=2,p=1$…`). A thief who steals `data/db.json` cannot read the password
+  back or brute-force it cheaply on a GPU — Argon2id is deliberately memory-hard. Accounts created
+  before this change (old scrypt hashes) still sign in and are upgraded to Argon2id automatically
+  on their next successful login. See `password.js`.
+* `data/db.json` itself is written owner-only (`0600`) where the filesystem allows it, because it
+  also contains parent phone numbers.
 * Sessions are random 32-byte tokens, stored hashed server-side, valid 14 days, carried in an
   `HttpOnly`, `SameSite=Lax` cookie. The same token is also returned to the browser and sent as an
   `Authorization: Bearer` header so the app keeps working when cookies are blocked (embedded frames,

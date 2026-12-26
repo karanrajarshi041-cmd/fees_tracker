@@ -1,4 +1,5 @@
-# Tuition Tracker — tiny image, no dependencies to install.
+# Tuition Tracker — small image; the only dependency is hash-wasm (Argon2id,
+# pure WebAssembly, so no native build tools are needed here).
 FROM node:20-alpine
 
 WORKDIR /app
@@ -6,7 +7,10 @@ ENV NODE_ENV=production \
     PORT=3000 \
     DATA_DIR=/data
 
-COPY server.js package.json ./
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
+
+COPY server.js password.js ./
 COPY public ./public
 COPY seed.js ./
 COPY TuitionTracker.apk ./

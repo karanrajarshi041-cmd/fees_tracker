@@ -1,6 +1,6 @@
 # Running Tuition Tracker in VS Code
 
-You only need **Node.js 18 or newer** — no `npm install`, no build step, no database to set up.
+You only need **Node.js 18 or newer**, one one-time `npm ci` (installs `hash-wasm` for Argon2id password hashing), no build step, no database to set up.
 
 ## 1. Get the code open
 
@@ -31,6 +31,7 @@ attaches the debugger, so breakpoints in `server.js` work.
 **Option B — terminal**
 
 ```bash
+npm ci           # one-time only: installs the Argon2id hashing library
 npm start        # or: node server.js
 ```
 
