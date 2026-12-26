@@ -1,11 +1,11 @@
 # Tests
 
-Three suites, no paid services and no internet needed. All of them run against a
+Four suites, no paid services and no internet needed. All of them run against a
 throwaway `DATA_DIR`, so none of them can touch a real `data/db.json`.
 
 | Command | What it covers | Needs |
 | --- | --- | --- |
-| `npm test` | `sms-helpers.test.js` — phone normalisation, sender validation, every Twilio error explanation, template rendering | Node 18+ only |
+| `npm test` | `sms-helpers.test.js` — phone normalisation, sender validation, every Twilio error explanation, template rendering. `password.test.js` — Argon2id hashing (PHC format, salting, tamper/malformed rejection), legacy scrypt verification, and the live-server migration of an old account to Argon2id on login | Node 18+; `npm ci` first (for `hash-wasm`) |
 | `npm run test:e2e` | `sms-e2e.sh` — the whole HTTP path: sign in, save a student, patch settings, preview, send, rate limits, malformed URLs | Node + `curl` |
 | `npm run test:ui` | `ui-sms.test.js` — the message sheet and Settings screen in a DOM | `npm i -D jsdom` |
 | `npm run test:all` | all three | both of the above |
@@ -13,8 +13,8 @@ throwaway `DATA_DIR`, so none of them can touch a real `data/db.json`.
 `node --test test/` (a bare directory) does not resolve in every Node version —
 always name the file, which is what `package.json` does.
 
-`test:ui` skips with a one-line notice when jsdom is absent, because this app stays
-zero-dependency. If jsdom is installed somewhere else, point the test at it:
+`test:ui` skips with a one-line notice when jsdom is absent, because jsdom is a
+dev-only extra. If jsdom is installed somewhere else, point the test at it:
 `JSDOM_PATH=/path/to/node_modules/jsdom node test/ui-sms.test.js`.
 
 ## `fake-twilio.js`
@@ -46,3 +46,6 @@ Ports: override with `APP_PORT` / `TW_PORT` if 39300/39310 are busy.
 - The e2e helpers are `has`, `hasnt`, `eq` — `has '<substring>' "$(out)" "label"`.
 - Anything that must not regress: a failed send must leave `paidAt` null and
   `sms.status` `"failed"`; `/%` must answer 400 and leave the server alive.
+- Passwords: a stolen `db.json` must never contain a plaintext password or a
+  fast hash — new accounts and migrated legacy accounts store only an
+  `$argon2id$…` PHC string (see `password.test.js`).

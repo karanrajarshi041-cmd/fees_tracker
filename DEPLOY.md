@@ -22,6 +22,7 @@ Gives your local server a public HTTPS address and keeps the data on your own co
 1. Keep the server running in one terminal:
    ```bash
    cd tuition-tracker
+   npm ci   # one-time: installs hash-wasm (Argon2id password hashing)
    node server.js
    ```
 2. Install `cloudflared` and open a **second** terminal:
@@ -102,7 +103,7 @@ to wake). Free instances also **cannot** attach a persistent disk.
 If you use it anyway:
 1. Push this folder to GitHub.
 2. Render → **New → Web Service** → your repo → Language: *Node*.
-3. Build command: *(leave empty)* · Start command: `node server.js` · Plan: **Free**.
+3. Build command: `npm ci --omit=dev` · Start command: `node server.js` · Plan: **Free**.
 4. Health check path: `/healthz` (or paste the `render.yaml` blueprint).
 5. **Export your records regularly** (Settings → Export all records) — otherwise a restart can wipe them.
 

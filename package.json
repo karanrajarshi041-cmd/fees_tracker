@@ -2,17 +2,20 @@
   "name": "tuition-tracker",
   "version": "1.0.0",
   "private": true,
-  "description": "Tuition Tracker — students, fees, attendance and parent SMS for a tuition teacher. Zero dependencies.",
+  "description": "Tuition Tracker — students, fees, attendance and parent SMS for a tuition teacher. Passwords hashed with Argon2id (hash-wasm); run `npm ci` once before starting.",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
     "seed": "node seed.js",
-    "test": "node --test test/sms-helpers.test.js",
+    "test": "node --test test/sms-helpers.test.js test/password.test.js",
     "test:e2e": "bash test/sms-e2e.sh",
     "test:ui": "node test/ui-sms.test.js",
     "test:all": "npm test && npm run test:e2e && npm run test:ui"
   },
   "engines": {
     "node": ">=18"
+  },
+  "dependencies": {
+    "hash-wasm": "^4.13.0"
   }
 }

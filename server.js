@@ -1,8 +1,8 @@
 'use strict';
 /**
- * Tuition Tracker — zero-dependency Node.js server.
+ * Tuition Tracker — Node.js server.
  *  - JSON file storage (data/db.json)
- *  - Cookie + scrypt based sign-in (single teacher account)
+ *  - Cookie + Argon2id based sign-in (single teacher account)
  *  - Student / fee / attendance / schedule / notes records
  *  - Real SMS sending through Twilio (only if credentials are configured)
  */
@@ -11,6 +11,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { hashPassword, verifyPassword, needsRehash, burnKdf } = require('./password.js');
 
 const ROOT = __dirname;
 const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(ROOT, 'data');
@@ -25,17 +26,8 @@ const nowIso = () => new Date().toISOString();
 const uid = (p = '') => p + crypto.randomBytes(9).toString('hex');
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
-function hashPassword(password, salt) {
-  salt = salt || crypto.randomBytes(16).toString('hex');
-  const hash = crypto.scryptSync(String(password), salt, 64).toString('hex');
-  return { salt, hash };
-}
-function verifyPassword(password, salt, hash) {
-  const test = crypto.scryptSync(String(password), salt, 64);
-  const known = Buffer.from(hash, 'hex');
-  if (known.length !== test.length) return false;
-  return crypto.timingSafeEqual(known, test);
-}
+/* Password hashing lives in password.js (Argon2id, with legacy scrypt
+   verification so existing accounts keep working). */
 
 function currentMonth(d = new Date()) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
@@ -152,8 +144,11 @@ function flushDb() {
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     const tmp = DB_FILE + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(db, null, 2));
+    // 0600: the file holds password hashes and parent phone numbers — keep it
+    // readable only by the account running this server.
+    fs.writeFileSync(tmp, JSON.stringify(db, null, 2), { mode: 0o600 });
     fs.renameSync(tmp, DB_FILE);
+    try { fs.chmodSync(DB_FILE, 0o600); } catch { /* Windows / odd filesystems */ }
   } catch (err) {
     console.error('Failed to save database:', err.message);
   }
@@ -602,8 +597,8 @@ async function handleApi(req, res, url) {
     if (!name) return fail(res, 400, 'Please enter your name.');
     if (username.length < 3) return fail(res, 400, 'Username must be at least 3 characters.');
     if (password.length < 8) return fail(res, 400, 'Password must be at least 8 characters.');
-    const { salt, hash } = hashPassword(password);
-    const user = { id: uid('u_'), name, username, salt, hash, createdAt: nowIso() };
+    const passwordHash = await hashPassword(password);
+    const user = { id: uid('u_'), name, username, passwordHash, createdAt: nowIso() };
     db.users.push(user);
     db.settings.teacherName = name;
     saveDb();
@@ -629,7 +624,10 @@ async function handleApi(req, res, url) {
     // Usernames are matched trimmed and case-insensitively so an account created
     // as "Sukdeb" or with a stray space can still reach its own old records.
     const user = db.users.find((u) => String(u.username || '').trim().toLowerCase() === username && username);
-    if (!user || !verifyPassword(password, user.salt, user.hash)) {
+    // Always run the Argon2id KDF — even for an unknown username — so response
+    // timing cannot reveal whether the account exists.
+    const passwordOk = user ? await verifyPassword(password, user) : (await burnKdf(password), false);
+    if (!passwordOk) {
       const next = att && att.until > Date.now() ? att : { count: 0, until: Date.now() + 10 * 60_000 };
       next.count += 1;
       loginAttempts.set(key, next);
@@ -638,6 +636,14 @@ async function handleApi(req, res, url) {
       });
     }
     loginAttempts.delete(key);
+    // Opportunistic upgrade: a legacy scrypt (or weaker-parameter) hash is
+    // replaced with a fresh Argon2id hash now that the plaintext is at hand.
+    if (needsRehash(user)) {
+      user.passwordHash = await hashPassword(password);
+      delete user.salt;
+      delete user.hash;
+      saveDb();
+    }
     const token = createSession(req, res, user);
     return sendJson(res, 200, { ok: true, teacherName: user.name, username: user.username, token });
   }
@@ -654,10 +660,11 @@ async function handleApi(req, res, url) {
   if (p === '/api/account/password' && method === 'POST') {
     const cur = String(body.currentPassword || '');
     const next = String(body.newPassword || '');
-    if (!verifyPassword(cur, user.salt, user.hash)) return fail(res, 403, 'Current password is wrong.');
+    if (!(await verifyPassword(cur, user))) return fail(res, 403, 'Current password is wrong.');
     if (next.length < 8) return fail(res, 400, 'New password must be at least 8 characters.');
-    const { salt, hash } = hashPassword(next);
-    user.salt = salt; user.hash = hash;
+    user.passwordHash = await hashPassword(next);
+    delete user.salt;
+    delete user.hash;
     db.sessions = db.sessions.filter((s) => s.userId === user.id && s.id === sha256(requestToken(req)));
     saveDb();
     return sendJson(res, 200, { ok: true });
@@ -1187,7 +1194,7 @@ async function handleApi(req, res, url) {
   }
 
   if (p === '/api/data' && method === 'DELETE') {
-    if (!verifyPassword(String(body.password || ''), user.salt, user.hash)) return fail(res, 403, 'Password is wrong.');
+    if (!(await verifyPassword(String(body.password || ''), user))) return fail(res, 403, 'Password is wrong.');
     db.students = []; db.fees = []; db.attendance = []; db.schedule = []; db.notes = [];
     saveDb();
     return sendJson(res, 200, { ok: true });
